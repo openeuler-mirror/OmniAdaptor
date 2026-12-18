@@ -91,6 +91,11 @@ public class ValidateWatermarkOPStrategy extends AbstractValidateOperatorStrateg
             return false;
         }
 
+        // The native assigner reads intervalSecond even for a direct rowtime reference.
+        if (!(operatorInfoMap.get("intervalSecond") instanceof Number)) {
+            return false;
+        }
+
         // check condition
         if (operatorInfoMap.containsKey("config")) {
             Map<String, Object> watermarkExpr = (Map<String, Object>) operatorInfoMap.get("config");
