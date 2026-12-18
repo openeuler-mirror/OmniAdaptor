@@ -36,9 +36,8 @@ public class ValidateWatermarkOPStrategy extends AbstractValidateOperatorStrateg
     private static final String DATETIME_PLUS_DAY_TIME = "datetime_plus_day_time";
     private static final String DATETIME_MINUS_DAY_TIME = "datetime_minus_day_time";
 
-    // WatermarkAssigner 只消费 rowtime 列，其余列整体透传；DATE 在 native 侧由 OMNI_DATE32 承载，
-    // 但共享白名单未包含 DATE。仅在本算子内放行，避免放宽其它算子的支持范围。
-    private static final Set<String> EXTRA_SUPPORT_DATA_TYPE = new HashSet<>(Arrays.asList("DATE"));
+    // Native reads only the rowtime column. Allow DATE and DOUBLE payloads locally.
+    private static final Set<String> EXTRA_SUPPORT_DATA_TYPE = new HashSet<>(Arrays.asList("DATE", "DOUBLE"));
 
     @Override
     public boolean validateDataTypes(List<List<String>> dataTypesList) {
@@ -78,7 +77,7 @@ public class ValidateWatermarkOPStrategy extends AbstractValidateOperatorStrateg
                 return false;
             }
         } else {
-            LOG.info("Missing inputTypes field.");
+            LOG.warn("Missing inputTypes field.");
             return false;
         }
         if (operatorInfoMap.containsKey("outputTypes")) {
@@ -87,7 +86,7 @@ public class ValidateWatermarkOPStrategy extends AbstractValidateOperatorStrateg
                 return false;
             }
         } else {
-            LOG.info("Missing outputTypes field.");
+            LOG.warn("Missing outputTypes field.");
             return false;
         }
 
