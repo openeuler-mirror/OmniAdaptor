@@ -1,7 +1,8 @@
 [
   {"func_name": "=", "func_type": "binary", "is_support_func": true,
    "is_supported_type": [
-      "BIGINT", "INT", "TIMESTAMP(0)", "TIMESTAMP(1)",
+      "BIGINT", "INT", "DATE", "TIME(0)", "TIME(1)", "TIME(2)", "TIME(3)",
+      "TIMESTAMP(0)", "TIMESTAMP(1)",
       "TIMESTAMP(2)", "TIMESTAMP(3)", "VARCHAR",
       "VARCHAR(2147483647)", "VARCHAR(2000)", "VARCHAR(9)", "STRING", "BOOLEAN",
       "DECIMAL64", "DECIMAL128", "TIMESTAMP_LTZ(3)"
@@ -9,7 +10,8 @@
   },
   {"func_name": "<>", "func_type": "binary", "is_support_func": true,
    "is_supported_type": [
-      "BIGINT", "INT", "TIMESTAMP(0)", "TIMESTAMP(1)",
+      "BIGINT", "INT", "DATE", "TIME(0)", "TIME(1)", "TIME(2)", "TIME(3)",
+      "TIMESTAMP(0)", "TIMESTAMP(1)",
       "TIMESTAMP(2)", "TIMESTAMP(3)", "VARCHAR",
       "VARCHAR(2147483647)", "VARCHAR(2000)", "VARCHAR(9)", "STRING", "BOOLEAN",
       "DECIMAL64", "DECIMAL128", "TIMESTAMP_LTZ(3)"
@@ -17,33 +19,44 @@
   },
   {"func_name": ">", "func_type": "binary", "is_support_func": true,
    "is_supported_type": [
-      "BIGINT", "INT", "TIMESTAMP(0)", "TIMESTAMP(1)",
+      "BIGINT", "INT", "DATE", "TIME(0)", "TIME(1)", "TIME(2)", "TIME(3)",
+      "TIMESTAMP(0)", "TIMESTAMP(1)",
       "TIMESTAMP(2)", "TIMESTAMP(3)", "VARCHAR",
       "VARCHAR(2147483647)", "VARCHAR(2000)", "VARCHAR(9)", "STRING", "DECIMAL64", "DECIMAL128"
     ]
   },
   {"func_name": ">=", "func_type": "binary", "is_support_func": true,
    "is_supported_type": [
-      "BIGINT", "INT", "TIMESTAMP(0)", "TIMESTAMP(1)",
+      "BIGINT", "INT", "DATE", "TIME(0)", "TIME(1)", "TIME(2)", "TIME(3)",
+      "TIMESTAMP(0)", "TIMESTAMP(1)",
       "TIMESTAMP(2)", "TIMESTAMP(3)", "VARCHAR",
       "VARCHAR(2147483647)", "VARCHAR(2000)", "VARCHAR(9)", "STRING", "DECIMAL64", "DECIMAL128"
     ]
   },
   {"func_name": "<", "func_type": "binary", "is_support_func": true,
    "is_supported_type": [
-      "BIGINT", "INT", "TIMESTAMP(0)", "TIMESTAMP(1)",
+      "BIGINT", "INT", "DATE", "TIME(0)", "TIME(1)", "TIME(2)", "TIME(3)",
+      "TIMESTAMP(0)", "TIMESTAMP(1)",
       "TIMESTAMP(2)", "TIMESTAMP(3)", "VARCHAR",
       "VARCHAR(2147483647)", "VARCHAR(2000)", "VARCHAR(9)", "STRING", "DECIMAL64", "DECIMAL128"
     ]
   },
   {"func_name": "<=", "func_type": "binary", "is_support_func": true,
    "is_supported_type": [
-      "BIGINT", "INT", "TIMESTAMP(0)", "TIMESTAMP(1)",
+      "BIGINT", "INT", "DATE", "TIME(0)", "TIME(1)", "TIME(2)", "TIME(3)",
+      "TIMESTAMP(0)", "TIMESTAMP(1)",
       "TIMESTAMP(2)", "TIMESTAMP(3)", "VARCHAR",
       "VARCHAR(2147483647)", "VARCHAR(2000)", "VARCHAR(9)", "STRING", "DECIMAL64", "DECIMAL128"
     ]
   },
-  {"func_name": "IS NULL", "is_support_func": false},
+  {"func_name": "IS NULL", "is_support_func":  true,
+    "is_supported_type": [
+      "BIGINT", "INT", "TIMESTAMP(0)", "TIMESTAMP(1)",
+      "TIMESTAMP(2)", "TIMESTAMP(3)", "VARCHAR",
+      "VARCHAR(2147483647)", "VARCHAR(2000)", "VARCHAR(9)", "STRING", "BOOLEAN",
+      "DECIMAL64", "DECIMAL128", "TIMESTAMP_LTZ(3)"
+    ]
+  },
   {"func_name": "IS NOT NULL", "is_support_func": true,
     "is_supported_type": [
       "BIGINT", "INT", "TIMESTAMP(0)", "TIMESTAMP(1)",
@@ -52,16 +65,20 @@
       "DECIMAL64", "DECIMAL128", "TIMESTAMP_LTZ(3)"
     ]
   },
-  {"func_name": "IS DISTINCT FROM", "is_support_func": false},
-  {"func_name": "IS NOT DISTINCT FROM", "is_support_func": false},
-  {"func_name": "BETWEEN", "is_support_func": false},
-  {"func_name": "NOT BETWEEN", "is_support_func": false},
-  {"func_name": "LIKE", "is_support_func": false},
-  {"func_name": "NOT LIKE", "is_support_func": false},
-  {"func_name": "SIMILAR TO", "is_support_func": false},
-  {"func_name": "NOT SIMILAR TO", "is_support_func": false},
-  {"func_name": "IN", "is_support_func": false},
-  {"func_name": "NOT IN", "is_support_func": false},
+  {"func_name": "IS DISTINCT FROM", "is_support_func": true},
+  {"func_name": "IS NOT DISTINCT FROM", "is_support_func": true},
+  {"func_name": "BETWEEN", "is_support_func": true},
+  {"func_name": "NOT BETWEEN", "is_support_func": true},
+  {"func_name": "LIKE", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "NOT LIKE", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "SIMILAR TO", "is_support_func": true},
+  {"func_name": "NOT SIMILAR TO", "is_support_func": true},
+  {"func_name": "IN", "is_support_func": true, "is_supported_type": ["BOOLEAN", "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "FLOAT", "DOUBLE", "VARCHAR", "STRING", "DATE", "TIMESTAMP", "DECIMAL"]},
+  {"func_name": "NOT IN", "is_support_func": true},
   {"func_name": "EXISTS", "is_support_func": false},
 
   {"func_name": "AND", "func_type": "binary", "is_support_func": true,
@@ -70,24 +87,41 @@
   {"func_name": "OR", "func_type": "binary", "is_support_func": true,
     "is_supported_type": ["BOOLEAN"]
   },
-  {"func_name": "NOT", "is_support_func": false},
-  {"func_name": "IS FALSE", "is_support_func": false},
-  {"func_name": "IS NOT FALSE", "is_support_func": false},
+  {"func_name": "NOT", "is_support_func": true, "is_supported_type": ["BOOLEAN"]},
+  {"func_name": "IS FALSE", "is_support_func": true,
+   "is_supported_type": ["BOOLEAN"]
+  },
+  {"func_name": "IS NOT FALSE", "is_support_func": true,
+   "is_supported_type": ["BOOLEAN"]
+  },
   {"func_name": "IS TRUE", "is_support_func": true,
    "is_supported_type": ["BOOLEAN"]
   },
-  {"func_name": "IS NOT TRUE", "is_support_func": false},
-  {"func_name": "IS UNKNOWN", "is_support_func": false},
-  {"func_name": "IS NOT UNKNOWN", "is_support_func": false},
+  {"func_name": "IS NOT TRUE", "is_support_func": true,
+   "is_supported_type": ["BOOLEAN"]
+  },
+  {"func_name": "IS UNKNOWN", "is_support_func": true,
+   "is_supported_type": ["BOOLEAN"]
+  },
+  {"func_name": "IS NOT UNKNOWN", "is_support_func": true,
+   "is_supported_type": ["BOOLEAN"]
+  },
 
+  {"func_name": "+", "func_type": "unary", "is_support_func": true,
+   "is_supported_type": ["BIGINT", "INT", "DOUBLE", "DECIMAL64", "DECIMAL128"]
+  },
   {"func_name": "+", "func_type": "binary", "is_support_func": true,
-   "is_supported_type": ["BIGINT", "INT", "DECIMAL64", "DECIMAL128"]
+   "is_supported_type": [
+      "BIGINT", "INT", "DECIMAL64", "DECIMAL128", "DATE",
+      "TIME(0)", "TIME(1)", "TIME(2)", "TIME(3)",
+      "TIMESTAMP(0)", "TIMESTAMP(1)", "TIMESTAMP(2)", "TIMESTAMP(3)", "INTERVAL"
+   ]
   },
   {"func_name": "-", "func_type": "unary", "is_support_func": true,
-   "is_supported_type": ["BIGINT", "INT", "DECIMAL64", "DECIMAL128"]
+   "is_supported_type": ["BIGINT", "INT", "DOUBLE", "DECIMAL64", "DECIMAL128"]
   },
   {"func_name": "-", "func_type": "binary", "is_support_func": true,
-   "is_supported_type": ["BIGINT", "INT", "DECIMAL64", "DECIMAL128"]
+   "is_supported_type": ["BIGINT", "INT", "DOUBLE", "DECIMAL64", "DECIMAL128"]
   },
   {"func_name": "*", "func_type": "binary", "is_support_func": true,
    "is_supported_type": ["BIGINT", "INT", "DECIMAL64", "DECIMAL128"]
@@ -96,99 +130,221 @@
    "is_supported_type": ["BIGINT", "INT", "DECIMAL64", "DECIMAL128"]
   },
   {"func_name": "%", "is_support_func": false},
-  {"func_name": "POWER", "is_support_func": false},
-  {"func_name": "ABS", "is_support_func": false},
-  {"func_name": "SQRT", "is_support_func": false},
-  {"func_name": "LN", "is_support_func": false},
-  {"func_name": "LOG10", "is_support_func": false},
-  {"func_name": "LOG2", "is_support_func": false},
-  {"func_name": "LOG", "is_support_func": false},
-  {"func_name": "EXP", "is_support_func": false},
-  {"func_name": "CEIL", "is_support_func": false},
-  {"func_name": "CEILING", "is_support_func": false},
-  {"func_name": "FLOOR", "is_support_func": false},
-  {"func_name": "SIN", "is_support_func": false},
-  {"func_name": "SINH", "is_support_func": false},
-  {"func_name": "COS", "is_support_func": false},
-  {"func_name": "TAN", "is_support_func": false},
-  {"func_name": "TANH", "is_support_func": false},
-  {"func_name": "COT", "is_support_func": false},
-  {"func_name": "ASIN", "is_support_func": false},
-  {"func_name": "ACOS", "is_support_func": false},
-  {"func_name": "ATAN", "is_support_func": false},
-  {"func_name": "ATAN2", "is_support_func": false},
-  {"func_name": "COSH", "is_support_func": false},
-  {"func_name": "DEGREES", "is_support_func": false},
-  {"func_name": "RADIANS", "is_support_func": false},
-  {"func_name": "SIGN", "is_support_func": false},
-  {"func_name": "ROUND", "is_support_func": false},
-  {"func_name": "PI", "is_support_func": false},
-  {"func_name": "E", "is_support_func": false},
-  {"func_name": "RAND", "is_support_func": false},
-  {"func_name": "RAND_INTEGER", "is_support_func": false},
-  {"func_name": "UUID", "is_support_func": false},
-  {"func_name": "BIN", "is_support_func": false},
-  {"func_name": "HEX", "is_support_func": false},
-  {"func_name": "TRUNCATE", "is_support_func": false},
+  {"func_name": "POWER", "is_support_func": true,
+   "is_supported_type": ["BIGINT", "INT", "DOUBLE", "DECIMAL64", "DECIMAL128"]
+  },
+  {"func_name": "ABS", "is_support_func":  true,
+   "is_supported_type": ["BIGINT", "INT", "DOUBLE", "DECIMAL64", "DECIMAL128"]
+  },
+  {"func_name": "SQRT", "is_support_func": true, "is_supported_type": ["DOUBLE"]},
+  {"func_name": "LN", "is_support_func": true,
+   "is_supported_type": ["BIGINT", "INT", "DOUBLE", "DECIMAL64", "DECIMAL128"]
+  },
+  {"func_name": "LOG10", "is_support_func": true, "is_supported_type": ["BIGINT", "INTEGER", "DOUBLE"]},
+  {"func_name": "LOG2", "is_support_func": true, "is_supported_type": ["BIGINT", "INTEGER", "DOUBLE"]},
+  {"func_name": "LOG", "is_support_func": true, "is_supported_type": ["BIGINT", "INTEGER", "DOUBLE"]},
+  {"func_name": "EXP", "is_support_func": true, "is_supported_type": ["BIGINT", "INTEGER", "DOUBLE"]},
+  {"func_name": "CEIL", "is_support_func": true,
+   "is_supported_type": [
+      "INT", "BIGINT", "DOUBLE", "DECIMAL64", "DECIMAL128",
+      "TIMESTAMP", "TIMESTAMP_LTZ", "STRING"
+    ]
+  },
+  {"func_name": "CEILING", "is_support_func": true,
+   "is_supported_type": ["INT", "BIGINT", "DOUBLE", "DECIMAL64", "DECIMAL128"]
+  },
+  {"func_name": "FLOOR", "is_support_func": true,
+   "is_supported_type": [
+      "INT", "BIGINT", "DOUBLE", "DECIMAL64", "DECIMAL128",
+      "TIMESTAMP", "TIMESTAMP_LTZ", "STRING"
+    ]
+  },
+  {"func_name": "SIN", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "SINH", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "COS", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "TAN", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "TANH", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "COT", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "ASIN", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "ACOS", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "ATAN", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "ATAN2", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "COSH", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "DEGREES", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "RADIANS", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "SIGN", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "ROUND", "is_support_func": true,
+   "is_supported_type": ["DOUBLE", "DECIMAL64", "DECIMAL128"]
+  },
+  {"func_name": "PI", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "E", "is_support_func": true,
+   "is_supported_type": ["DOUBLE"]
+  },
+  {"func_name": "RAND", "is_support_func": true,
+   "is_supported_type": ["INT", "BIGINT", "DOUBLE"]
+  },
+  {"func_name": "RAND_INTEGER", "is_support_func": true,
+   "is_supported_type": ["INT"]
+  },
+  {"func_name": "UUID", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "BIN", "is_support_func": true,
+   "is_supported_type": ["INT", "BIGINT"]
+  },
+  {"func_name": "HEX", "is_support_func": true,
+   "is_supported_type": ["INT", "BIGINT", "STRING", "VARCHAR"]
+  },
+  {"func_name": "TRUNCATE", "is_support_func": true,
+   "is_supported_type": ["INT", "BIGINT", "DOUBLE"]
+  },
 
-  {"func_name": "||", "is_support_func": false},
+  {"func_name": "||", "is_support_func": true,
+    "is_supported_type": ["STRING", "VARCHAR"]
+  },
   {"func_name": "CHAR_LENGTH", "is_support_func": true,
     "is_supported_type": ["STRING", "VARCHAR"]
   },
   {"func_name": "CHARACTER_LENGTH", "is_support_func": true,
     "is_supported_type": ["STRING"]
   },
-  {"func_name": "UPPER", "is_support_func": false},
+  {"func_name": "UPPER", "is_support_func": true,
+    "is_supported_type": ["STRING"]
+  },
   {"func_name": "LOWER", "is_support_func": true,
    "is_supported_type": ["STRING"]
   },
-  {"func_name": "POSITION", "is_support_func": false},
-  {"func_name": "TRIM", "is_support_func": false},
-  {"func_name": "LTRIM", "is_support_func": false},
-  {"func_name": "RTRIM", "is_support_func": false},
-  {"func_name": "REPEAT", "is_support_func": false},
-  {"func_name": "REGEXP_REPLACE", "is_support_func": false},
-  {"func_name": "OVERLAY", "is_support_func": false},
-  {"func_name": "SUBSTRING", "is_support_func": false},
-  {"func_name": "REPLACE", "is_support_func": false},
+  {"func_name": "POSITION", "is_support_func": true,
+    "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "TRIM", "is_support_func": true,
+    "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "LTRIM", "is_support_func": true,
+    "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "RTRIM", "is_support_func": true,
+    "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "REPEAT", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "REGEXP_REPLACE", "is_support_func": true, "is_supported_type": ["STRING", "STRING", "STRING"]},
+  {"func_name": "OVERLAY", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "SUBSTRING", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "REPLACE", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
   {"func_name": "REGEXP_EXTRACT", "is_support_func": true,
    "is_supported_type": [ "STRING", "INT"]
   },
-  {"func_name": "INITCAP", "is_support_func": false},
-  {"func_name": "CONCAT", "is_support_func": false},
-  {"func_name": "CONCAT_WS", "is_support_func": false},
-  {"func_name": "LPAD", "is_support_func": false},
-  {"func_name": "RPAD", "is_support_func": false},
-  {"func_name": "FROM_BASE64", "is_support_func": false},
-  {"func_name": "TO_BASE64", "is_support_func": false},
-  {"func_name": "ASCII", "is_support_func": false},
-  {"func_name": "CHR", "is_support_func": false},
-  {"func_name": "DECODE", "is_support_func": false},
-  {"func_name": "ENCODE", "is_support_func": false},
-  {"func_name": "INSTR", "is_support_func": false},
-  {"func_name": "LEFT", "is_support_func": false},
-  {"func_name": "RIGHT", "is_support_func": false},
-  {"func_name": "LOCATE", "is_support_func": false},
-  {"func_name": "PARSE_URL", "is_support_func": false},
-  {"func_name": "REGEXP", "is_support_func": false},
-  {"func_name": "REVERSE", "is_support_func": false},
+  {"func_name": "INITCAP", "is_support_func": true,
+    "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "CONCAT", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "CONCAT_WS", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "LPAD", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "RPAD", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "FROM_BASE64", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "TO_BASE64", "is_support_func": true,
+    "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "ASCII", "is_support_func": true,
+    "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "CHR", "is_support_func": true,
+   "is_supported_type": ["BIGINT"]
+  },
+  {"func_name": "DECODE", "is_support_func": true,
+   "is_supported_type": ["STRING", "STRING"]
+  },
+  {"func_name": "ENCODE", "is_support_func": true,
+   "is_supported_type": ["STRING", "STRING"]
+  },
+  {"func_name": "INSTR", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "LEFT", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR", "INT"]
+  },
+  {"func_name": "RIGHT", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR", "INT"]
+  },
+  {"func_name": "LOCATE", "is_support_func": true,
+    "is_supported_type": ["STRING", "VARCHAR", "INT"]
+  },
+  {"func_name": "PARSE_URL", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "REGEXP", "is_support_func": true, "is_supported_type": ["STRING", "STRING"]},
+  {"func_name": "REVERSE", "is_support_func": true,
+    "is_supported_type": ["STRING", "VARCHAR"]
+  },
   {"func_name": "SPLIT_INDEX", "is_support_func": true,
    "is_supported_type": ["STRING", "INT"]
   },
-  {"func_name": "STR_TO_MAP", "is_support_func": false},
-  {"func_name": "SUBSTR", "is_support_func": false},
+  {"func_name": "STR_TO_MAP", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "SUBSTR", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
 
-  {"func_name": "DATE", "is_support_func": false},
-  {"func_name": "TIME", "is_support_func": false},
-  {"func_name": "TIMESTAMP", "is_support_func": false},
-  {"func_name": "INTERVAL", "is_support_func": false},
-  {"func_name": "LOCALTIME", "is_support_func": false},
-  {"func_name": "LOCALTIMESTAMP", "is_support_func": false},
-  {"func_name": "CURRENT_TIME", "is_support_func": false},
-  {"func_name": "CURRENT_DATE", "is_support_func": false},
-  {"func_name": "CURRENT_TIMESTAMP", "is_support_func": false},
-  {"func_name": "NOW", "is_support_func": false},
-  {"func_name": "CURRENT_ROW_TIMESTAMP", "is_support_func": false},
+  {"func_name": "DATE", "is_support_func": true, "is_supported_type": ["VARCHAR", "CHAR"]},
+  {"func_name": "TIME", "is_support_func": true, "is_supported_type": ["STRING"]},
+  {"func_name": "TIMESTAMP", "is_support_func": true, "is_supported_type": ["VARCHAR", "CHAR"]},
+  {"func_name": "INTERVAL", "is_support_func": true},
+  {"func_name": "LOCALTIME", "is_support_func": true},
+  {"func_name": "LOCALTIMESTAMP", "is_support_func": true},
+  {"func_name": "CURRENT_TIME", "is_support_func": true},
+  {"func_name": "CURRENT_DATE", "is_support_func": true},
+  {"func_name": "CURRENT_TIMESTAMP", "is_support_func": true},
+  {"func_name": "NOW", "is_support_func": true},
+  {"func_name": "CURRENT_ROW_TIMESTAMP", "is_support_func": true},
   {"func_name": "EXTRACT", "is_support_func": true,
    "is_supported_type": ["TIMESTAMP", "TIMESTAMP_LTZ" ,"STRING"]
   },
@@ -202,23 +358,59 @@
   {"func_name": "HOUR", "is_support_func": false},
   {"func_name": "MINUTE", "is_support_func": false},
   {"func_name": "SECOND", "is_support_func": false},
-  {"func_name": "FLOOR", "is_support_func": false},
-  {"func_name": "CEIL", "is_support_func": false},
-  {"func_name": "OVERLAPS", "is_support_func": false},
+  {"func_name": "FLOOR", "is_support_func": true,
+  "is_supported_type": [
+      "INT", "BIGINT", "DOUBLE", "DECIMAL64", "DECIMAL128",
+      "TIMESTAMP", "TIMESTAMP_LTZ", "STRING"
+    ]
+  },
+  {"func_name": "CEIL", "is_support_func": true,
+  "is_supported_type": [
+      "INT", "BIGINT", "DOUBLE", "DECIMAL64", "DECIMAL128",
+      "TIMESTAMP", "TIMESTAMP_LTZ", "STRING"
+    ]
+  },
+  {"func_name": "OVERLAPS", "is_support_func": true,
+   "is_supported_type": [
+      "DATE", "TIME(0)", "TIME(1)", "TIME(2)", "TIME(3)",
+      "TIMESTAMP(0)", "TIMESTAMP(1)", "TIMESTAMP(2)", "TIMESTAMP(3)", "INTERVAL"
+   ]
+  },
   {"func_name": "DATE_FORMAT", "is_support_func": true,
   "is_supported_type": ["TIMESTAMP", "TIMESTAMP_LTZ", "STRING"]
   },
-  {"func_name": "TIMESTAMPADD", "is_support_func": false},
+  {"func_name": "TIMESTAMPADD", "is_support_func": true,
+   "is_supported_type": ["BIGINT", "INTEGER", "DOUBLE", "STRING", "DECIMAL"]
+  },
   {"func_name": "TIMESTAMPDIFF", "is_support_func": false},
-  {"func_name": "CONVERT_TZ", "is_support_func": false},
-  {"func_name": "FROM_UNIXTIME", "is_support_func": false},
-  {"func_name": "UNIX_TIMESTAMP", "is_support_func": false},
-  {"func_name": "TO_DATE", "is_support_func": false},
+  {"func_name": "CONVERT_TZ", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "FROM_UNIXTIME", "is_support_func": true,
+   "is_supported_type": ["BIGINT", "INT"]
+  },
+  {"func_name": "UNIX_TIMESTAMP", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
+  {"func_name": "TO_DATE", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR"]
+  },
   {"func_name": "TO_TIMESTAMP_LTZ", "is_support_func": false},
   {"func_name": "TO_TIMESTAMP", "is_support_func": false},
-  {"func_name": "CURRENT_WATERMARK", "is_support_func": false},
+  {"func_name": "CURRENT_WATERMARK", "is_support_func": true,
+   "is_supported_type": ["TIMESTAMP", "TIMESTAMP_LTZ"]
+  },
 
   {"func_name": "CASE", "is_support_func": true,
+  "is_supported_type": [
+      "BIGINT", "INT", "DATE", "TIME(0)", "TIME(1)", "TIME(2)", "TIME(3)",
+      "TIMESTAMP(0)", "TIMESTAMP(1)",
+      "TIMESTAMP(2)", "TIMESTAMP(3)", "VARCHAR",
+      "VARCHAR(2147483647)", "VARCHAR(2000)", "VARCHAR(9)", "STRING", "BOOLEAN",
+      "DECIMAL64", "DECIMAL128", "TIMESTAMP_LTZ(3)"
+    ]
+  },
+  {"func_name": "NULLIF", "is_support_func": true,
   "is_supported_type": [
       "BIGINT", "INT", "TIMESTAMP(0)", "TIMESTAMP(1)",
       "TIMESTAMP(2)", "TIMESTAMP(3)", "VARCHAR",
@@ -226,7 +418,6 @@
       "DECIMAL64", "DECIMAL128", "TIMESTAMP_LTZ(3)"
     ]
   },
-  {"func_name": "NULLIF", "is_support_func": false},
   {"func_name": "COALESCE", "is_support_func": true,
   "is_supported_type": [
       "BIGINT", "INT", "TIMESTAMP(0)", "TIMESTAMP(1)",
@@ -238,12 +429,36 @@
   {"func_name": "IF", "is_support_func": true,
     "is_supported_type": []
   },
-  {"func_name": "IFNULL", "is_support_func": false},
-  {"func_name": "IS_ALPHA", "is_support_func": false},
-  {"func_name": "IS_DECIMAL", "is_support_func": false},
-  {"func_name": "IS_DIGIT", "is_support_func": false},
-  {"func_name": "GREATEST", "is_support_func": false},
-  {"func_name": "LEAST", "is_support_func": false},
+  {"func_name": "IFNULL", "is_support_func": true,
+  "is_supported_type": [
+      "BIGINT", "INT", "TIMESTAMP(0)", "TIMESTAMP(1)",
+      "TIMESTAMP(2)", "TIMESTAMP(3)", "VARCHAR",
+      "VARCHAR(2147483647)", "VARCHAR(2000)", "VARCHAR(9)", "STRING", "BOOLEAN",
+      "DECIMAL64", "DECIMAL128", "TIMESTAMP_LTZ(3)"
+    ]
+  },
+  {"func_name": "IS_ALPHA", "is_support_func": true,
+   "is_supported_type": [
+      "VARCHAR", "VARCHAR(2147483647)", "VARCHAR(2000)", "VARCHAR(9)", "STRING", "CHAR",
+      "BYTE", "SHORT", "INT", "BIGINT", "DOUBLE", "DECIMAL64", "DECIMAL128"
+    ]
+  },
+  {"func_name": "IS_DECIMAL", "is_support_func": true,
+   "is_supported_type": [
+      "VARCHAR", "VARCHAR(2147483647)", "VARCHAR(2000)", "VARCHAR(9)", "STRING", "CHAR",
+      "BYTE", "SHORT", "INT", "BIGINT", "DOUBLE", "DECIMAL64", "DECIMAL128"
+    ]
+  },
+  {"func_name": "IS_DIGIT", "is_support_func": true, "is_supported_type": ["STRING"]},
+  {"func_name": "GREATEST", "is_support_func": true,
+   "is_supported_type": ["BIGINT", "INT", "DOUBLE"]
+  },
+  {"func_name": "LEAST", "is_support_func": true,
+   "is_supported_type": ["BIGINT", "INT", "DOUBLE"]
+  },
+  {"func_name": "DECODE", "is_support_func": true,
+   "is_supported_type": ["VARBINARY", "STRING"]
+  },
 
   {"func_name": "CAST", "is_support_func": true,
     "cast_is_support_type": {
@@ -289,7 +504,12 @@
             ],
             "DATE32": [
                "DATE32",
-              "VARCHAR"
+               "VARCHAR",
+               "TIMESTAMP"
+            ],
+            "DATE": [
+               "DATE",
+               "TIMESTAMP"
             ],
             "DECIMAL64": [
                 "VARCHAR",
@@ -335,7 +555,7 @@
     }
   },
   {"func_name": "TRY_CAST", "is_support_func": false},
-  {"func_name": "TYPEOF", "is_support_func": false},
+  {"func_name": "TYPEOF", "is_support_func": true},
 
 
   {"func_name": "CARDINALITY", "is_support_func": false},
@@ -364,13 +584,32 @@
   {"func_name": "SPLIT", "is_support_func": false},
 
 
-  {"func_name": "IS JSON", "is_support_func": false},
-  {"func_name": "JSON_EXISTS", "is_support_func": false},
-  {"func_name": "JSON_STRING", "is_support_func": false},
+  {"func_name": "IS JSON", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR", "CHAR"]
+  },
+  {"func_name": "JSON_EXISTS", "is_support_func": true,
+   "is_supported_type": ["STRING", "VARCHAR", "CHAR"]
+  },
+  {"func_name": "JSON_STRING", "is_support_func": true,
+   "is_supported_type": [
+      "BOOLEAN", "TINYINT", "SMALLINT", "INT", "BIGINT",
+      "DOUBLE", "VARCHAR", "STRING", "CHAR", "ARRAY", "MAP", "ROW"
+    ]
+  },
   {"func_name": "JSON_VALUE", "is_support_func": false},
   {"func_name": "JSON_QUERY", "is_support_func": false},
-  {"func_name": "JSON_OBJECT", "is_support_func": false},
-  {"func_name": "JSON_ARRAY", "is_support_func": false},
+  {"func_name": "JSON_OBJECT", "is_support_func": true,
+    "is_supported_type": [
+      "BOOLEAN", "TINYINT", "SMALLINT", "INT", "BIGINT",
+      "DOUBLE", "VARCHAR", "STRING", "CHAR", "ARRAY", "MAP", "ROW"
+    ]
+  },
+  {"func_name": "JSON_ARRAY", "is_support_func": true,
+    "is_supported_type": [
+      "BOOLEAN", "TINYINT", "SMALLINT", "INT", "BIGINT",
+      "DOUBLE", "VARCHAR", "STRING", "CHAR", "ARRAY", "MAP", "ROW"
+    ]
+  },
 
 
   {"func_name": "ROW", "is_support_func": false},
@@ -387,13 +626,13 @@
   {"func_name": "GROUPING_ID", "is_support_func": false},
 
 
-  {"func_name": "MD5", "is_support_func": false},
-  {"func_name": "SHA1", "is_support_func": false},
-  {"func_name": "SHA224", "is_support_func": false},
-  {"func_name": "SHA256", "is_support_func": false},
-  {"func_name": "SHA384", "is_support_func": false},
-  {"func_name": "SHA512", "is_support_func": false},
-  {"func_name": "SHA2", "is_support_func": false},
+  {"func_name": "MD5", "is_support_func": true, "is_supported_type": ["STRING", "VARCHAR", "CHAR"]},
+  {"func_name": "SHA1", "is_support_func": true, "is_supported_type": ["STRING", "VARCHAR", "CHAR"]},
+  {"func_name": "SHA224", "is_support_func": true, "is_supported_type": ["STRING", "VARCHAR", "CHAR"]},
+  {"func_name": "SHA256", "is_support_func": true, "is_supported_type": ["STRING", "VARCHAR", "CHAR"]},
+  {"func_name": "SHA384", "is_support_func": true, "is_supported_type": ["STRING", "VARCHAR", "CHAR"]},
+  {"func_name": "SHA512", "is_support_func": true, "is_supported_type": ["STRING", "VARCHAR", "CHAR"]},
+  {"func_name": "SHA2", "is_support_func": true, "is_supported_type": ["STRING", "VARCHAR", "CHAR"]},
 
 
   {"func_name": "COUNT", "is_support_func": true,

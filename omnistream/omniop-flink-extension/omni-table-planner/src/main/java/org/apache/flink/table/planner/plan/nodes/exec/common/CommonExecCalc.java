@@ -144,6 +144,10 @@ public abstract class CommonExecCalc extends ExecNodeBase<RowData>
         return localTimeZone;
     }
 
+    public RexNode getProjectExpression(int index) {
+        return projection.get(index);
+    }
+
     private String getExtraDescription(
             String oldDescription,
             Transformation<RowData> inputTransform,
@@ -226,6 +230,7 @@ public abstract class CommonExecCalc extends ExecNodeBase<RowData>
         jsonMap.put("outputTypes", outputTypeList);
         jsonMap.put("indices", indicesList);
         jsonMap.put("condition", conditionMap);
+        jsonMap.put("sessionTimezone", localTimeZone != null ? localTimeZone.getId() : "");
         String jsonString = "";
         try {
             jsonString = objectMapper.writeValueAsString(jsonMap);

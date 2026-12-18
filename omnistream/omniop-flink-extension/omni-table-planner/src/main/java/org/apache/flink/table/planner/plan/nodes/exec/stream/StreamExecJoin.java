@@ -150,7 +150,8 @@ public class StreamExecJoin extends ExecNodeBase<RowData>
         this.rightUpsertKeys = rightUpsertKeys;
     }
 
-    private String getExtraDescription(String oldDescription, RowType leftType, RowType rightType, String leftInputSpec, String rightInputSpec) {
+    private String getExtraDescription(String oldDescription, RowType leftType, RowType rightType,
+                                       String leftInputSpec, String rightInputSpec, int joinParallelism) {
         ObjectMapper objectMapper = JacksonMapperFactory.createObjectMapper();
         // get inputType info
         List<String> leftInputTypeList = new ArrayList<>();
@@ -197,6 +198,9 @@ public class StreamExecJoin extends ExecNodeBase<RowData>
         jsonMap.put("rightJoinKey", rightJoinKey);
         jsonMap.put("nonEquiCondition", nonEquiConditionMap);
         jsonMap.put("joinType", joinType.toString());
+        if (leftJoinKey.length == 0 && rightJoinKey.length == 0) {
+            jsonMap.put("joinParallelism", joinParallelism);
+        }
         jsonMap.put("filterNulls", filterNulls);
         jsonMap.put("leftInputSpec", leftInputSpec);
         jsonMap.put("rightInputSpec", rightInputSpec);
@@ -307,7 +311,8 @@ public class StreamExecJoin extends ExecNodeBase<RowData>
                         planner.getFlinkContext().getClassLoader(), rightJoinKey, rightTypeInfo);
         transform.setStateKeySelectors(leftSelect, rightSelect);
         transform.setStateKeyType(leftSelect.getProducedType());
-        transform.setDescription(getExtraDescription(transform.getDescription(), leftType, rightType, leftInputSpec.toString(), rightInputSpec.toString()));
+        transform.setDescription(getExtraDescription(transform.getDescription(), leftType, rightType,
+                leftInputSpec.toString(), rightInputSpec.toString(), transform.getParallelism()));
         return transform;
     }
 }

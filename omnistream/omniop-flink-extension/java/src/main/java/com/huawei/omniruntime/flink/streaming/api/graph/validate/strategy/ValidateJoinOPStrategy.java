@@ -17,9 +17,7 @@ import static org.apache.flink.util.Preconditions.checkState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -28,8 +26,9 @@ import java.util.Set;
 public class ValidateJoinOPStrategy extends AbstractValidateOperatorStrategy {
 
     private static final Logger LOG = LoggerFactory.getLogger(ValidateJoinOPStrategy.class);
-    private static final Set<String> SUPPORT_JOIN_TYPE = new HashSet<>(Arrays.asList("InnerJoin", "LeftOuterJoin"));
-    private static final List<String> SUPPORT_JOIN_KEY_TYPES = Collections.singletonList("BIGINT");
+    // LeftSemiJoin (EXISTS) / LeftAntiJoin (NOT EXISTS) share StreamingSemiAntiJoinOperator.
+    private static final Set<String> SUPPORT_JOIN_TYPE =
+        new HashSet<>(Arrays.asList("InnerJoin", "LeftOuterJoin", "RightOuterJoin", "FullOuterJoin", "LeftSemiJoin", "LeftAntiJoin"));
 
     private static boolean nonEquiConditionCheck(Map<String, Object> condition, int inputSize) {
         checkState(condition.get("exprType") instanceof String);
@@ -66,40 +65,58 @@ public class ValidateJoinOPStrategy extends AbstractValidateOperatorStrategy {
         List<String> rightInputTypes = (List<String>) operatorInfoMap.get("rightInputTypes");
         List<String> outputTypes = (List<String>) operatorInfoMap.get("outputTypes");
 
-        // Checks if leftJoinKey and rightJoinKey sizes are the same
-        if (leftJoinKey.size() != rightJoinKey.size() || leftJoinKey.size() == 0) {
-            LOG.warn("Join Key indices do not match or key size is 0");
+        if (leftJoinKey.size() != rightJoinKey.size()) {
+            LOG.warn("Join key counts do not match");
+            return false;
+        }
+        Object condition = operatorInfoMap.get("nonEquiCondition");
+        if (leftJoinKey.isEmpty()
+                && (!Integer.valueOf(1).equals(operatorInfoMap.get("joinParallelism"))
+                || condition != null
+                || !("InnerJoin".equals(joinType) || "LeftOuterJoin".equals(joinType)))) {
+            LOG.warn("Join without equi keys requires a single-subtask inner or left outer join with ON TRUE");
             return false;
         }
 
-        // Checks if key types are equal and must be BIGINT
         for (int i = 0; i < leftJoinKey.size(); i++) {
-            String leftType = stripNotNull(leftInputTypes.get(leftJoinKey.get(i)));
-            String rightType = stripNotNull(rightInputTypes.get(rightJoinKey.get(i)));
-            if (!SUPPORT_JOIN_KEY_TYPES.contains(leftType)) {
-                LOG.warn("Join Key type must be BIGINT. leftType = {}", leftType);
-                return false;
-            }
-            if (!leftType.equals(rightType)) {
-                LOG.warn("Join Key types are not equal. leftType = {}, rightType = {}", leftType, rightType);
+            if (!validateJoinKeyType(leftInputTypes.get(leftJoinKey.get(i)), rightInputTypes.get(rightJoinKey.get(i)))) {
+                LOG.warn("The equiCondition of Join is not supported");
                 return false;
             }
         }
 
-        // Checks if inputSpec is allowed
-        if (!operatorInfoMap.get("leftInputSpec").equals("NoUniqueKey")) {
-            LOG.warn("leftInputSpec only supports NoUniqueKey");
+        // Checks if inputSpec is allowed.
+        // The native join state view (InputSideHasNoUniqueKey) stores records as a
+        // per-(joinKey, recordHash) count map, which is a superset of the
+        // JoinKeyContainsUniqueKey semantics (each key maps to exactly one record,
+        // i.e. count is always 1). Therefore JoinKeyContainsUniqueKey inputs --
+        // e.g. the deduplicated subquery side produced by IN (subquery) rewrites --
+        // are handled correctly by the generic NoUniqueKey path.
+        // InputSideHasUniqueKey inputs are also covered: update/retract messages carry the
+        // full old row, so locating state entries by row content is equivalent to locating
+        // them by unique key, and the per-row count stays 1 for unique-key inputs.
+        if (!operatorInfoMap.get("leftInputSpec").equals("NoUniqueKey")
+                && !operatorInfoMap.get("leftInputSpec").equals("JoinKeyContainsUniqueKey")
+                && !operatorInfoMap.get("leftInputSpec").equals("InputSideHasUniqueKey")) {
+            LOG.warn("leftInputSpec only supports NoUniqueKey/JoinKeyContainsUniqueKey/InputSideHasUniqueKey");
             return false;
         }
 
-        if (!operatorInfoMap.get("rightInputSpec").equals("NoUniqueKey")) {
-            LOG.warn("rightInputSpec only supports NoUniqueKey");
+        if (!operatorInfoMap.get("rightInputSpec").equals("NoUniqueKey")
+                && !operatorInfoMap.get("rightInputSpec").equals("JoinKeyContainsUniqueKey")
+                && !operatorInfoMap.get("rightInputSpec").equals("InputSideHasUniqueKey")) {
+            LOG.warn("rightInputSpec only supports NoUniqueKey/JoinKeyContainsUniqueKey/InputSideHasUniqueKey");
             return false;
         }
 
         // Checks if condition is valid
-        Object condition = operatorInfoMap.get("nonEquiCondition");
         if (condition != null) {
+            // v1: semi/anti join supports equi-key only (numAssociate tracking assumes key-only match);
+            // non-equi semi/anti falls back to vanilla.
+            if (joinType.equals("LeftSemiJoin") || joinType.equals("LeftAntiJoin")) {
+                LOG.warn("Semi/anti join supports equi-key only in v1, fall back for non-equi condition");
+                return false;
+            }
             if (!nonEquiConditionCheck((Map<String, Object>) condition, outputTypes.size())) {
                 return false;
             }

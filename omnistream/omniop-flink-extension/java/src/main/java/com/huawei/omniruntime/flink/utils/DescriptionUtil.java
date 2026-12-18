@@ -36,6 +36,9 @@ public class DescriptionUtil {
                 typeName += "(" + varcharType.getLength() + ")";
             }
         }
+        if (typeRoot == LogicalTypeRoot.TIME_WITHOUT_TIME_ZONE && fieldType instanceof TimeType) {
+            typeName += "(" + ((TimeType) fieldType).getPrecision() + ")";
+        }
         if (typeRoot == LogicalTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE
                 || typeRoot == LogicalTypeRoot.TIMESTAMP_WITH_TIME_ZONE
                 || typeRoot == LogicalTypeRoot.TIMESTAMP_WITH_LOCAL_TIME_ZONE) {
@@ -54,7 +57,7 @@ public class DescriptionUtil {
                 DecimalType decimalType = (DecimalType) fieldType;
                 Integer precision = decimalType.getPrecision();
                 Integer scale = decimalType.getScale();
-                if (precision > 19) {
+                if (precision >= 19) {
                     typeName += "128";
                 } else {
                     typeName += "64";

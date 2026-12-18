@@ -14,10 +14,13 @@ package com.huawei.omniruntime.flink.streaming.api.graph;
 
 import static org.apache.flink.util.Preconditions.checkState;
 
+import com.huawei.omniruntime.flink.configuration.OmniRecoveryOptions;
 import com.huawei.omniruntime.flink.runtime.api.graph.json.operatorchain.OperatorDescriptorHelper;
 import com.huawei.omniruntime.flink.streaming.api.graph.validate.strategy.AbstractValidateOperatorStrategy;
 import com.huawei.omniruntime.flink.streaming.api.graph.validate.strategy.ValidateCalcOPStrategy;
+import com.huawei.omniruntime.flink.streaming.api.graph.validate.strategy.ValidateChangelogNormalizeOPStrategy;
 import com.huawei.omniruntime.flink.streaming.api.graph.validate.strategy.ValidateOperatorStrategyFactory;
+import com.huawei.omniruntime.flink.streaming.api.graph.validate.strategy.ValidateValuesOPStrategy;
 import com.huawei.omniruntime.flink.utils.DescriptionUtil;
 import com.huawei.omniruntime.flink.utils.ReflectionUtils;
 
@@ -31,6 +34,8 @@ import org.apache.flink.api.java.typeutils.runtime.TupleSerializer;
 import org.apache.flink.connector.file.sink.FileSink;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.runtime.jobgraph.JobVertex;
+import org.apache.flink.runtime.state.StateBackend;
+import org.apache.flink.runtime.state.hashmap.HashMapStateBackend;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.core.JsonProcessingException;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.core.type.TypeReference;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.JsonNode;
@@ -48,6 +53,7 @@ import org.apache.flink.streaming.api.operators.StreamMap;
 import org.apache.flink.streaming.api.operators.StreamOperatorFactory;
 import org.apache.flink.streaming.runtime.operators.sink.CommitterOperatorFactory;
 import org.apache.flink.streaming.runtime.operators.sink.SinkWriterOperatorFactory;
+import org.apache.flink.table.runtime.operators.bundle.KeyedMapBundleOperator;
 import org.apache.flink.table.runtime.operators.sink.OutputConversionOperator;
 import org.apache.flink.table.runtime.operators.source.InputConversionOperator;
 import org.apache.flink.table.runtime.typeutils.AbstractRowDataSerializer;
@@ -56,7 +62,6 @@ import org.apache.flink.table.types.logical.ArrayType;
 import org.apache.flink.table.types.logical.BigIntType;
 import org.apache.flink.table.types.logical.BooleanType;
 import org.apache.flink.table.types.logical.CharType;
-import org.apache.flink.table.types.logical.DecimalType;
 import org.apache.flink.table.types.logical.IntType;
 import org.apache.flink.table.types.logical.LocalZonedTimestampType;
 import org.apache.flink.table.types.logical.LogicalType;
@@ -64,6 +69,7 @@ import org.apache.flink.table.types.logical.LogicalTypeRoot;
 import org.apache.flink.table.types.logical.MapType;
 import org.apache.flink.table.types.logical.MultisetType;
 import org.apache.flink.table.types.logical.RowType;
+import org.apache.flink.table.types.logical.TimeType;
 import org.apache.flink.table.types.logical.TimestampType;
 import org.apache.flink.table.types.logical.VarCharType;
 import org.apache.flink.util.CollectionUtil;
@@ -76,6 +82,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
@@ -94,6 +101,22 @@ public final class OmniGraphOverride {
     private static final Pattern SOURCE_REGEX = Pattern.compile("^Source");
     private static final Pattern CSV_LTZ_TYPE_PATTERN =
             Pattern.compile("^TIMESTAMP_WITH_LOCAL_TIME_ZONE\\((\\d+)\\)$");
+
+    // native CSV 行编码放行的逻辑类型白名单；按 LogicalTypeRoot 判定，
+    // 与 OperatorDescriptorHelper.nativeInputTypeName 的类型映射保持一致。
+    private static final Set<LogicalTypeRoot> NATIVE_CSV_ROW_TYPES = EnumSet.of(
+            LogicalTypeRoot.BIGINT,
+            LogicalTypeRoot.INTEGER,
+            LogicalTypeRoot.BOOLEAN,
+            LogicalTypeRoot.VARCHAR,
+            LogicalTypeRoot.CHAR,
+            LogicalTypeRoot.DECIMAL,
+            LogicalTypeRoot.DOUBLE,
+            LogicalTypeRoot.FLOAT,
+            LogicalTypeRoot.DATE,
+            LogicalTypeRoot.TIME_WITHOUT_TIME_ZONE,
+            LogicalTypeRoot.BINARY,
+            LogicalTypeRoot.VARBINARY);
 
     // pattern to extract substring till the first "(" like   "Calc(..."   flink 1.14
     private static final Pattern OPERATOR_NAME_REGEX = Pattern.compile("^\\s*(.*?)[\\[(]");
@@ -121,15 +144,17 @@ public final class OmniGraphOverride {
     private static List<TaskType> taskTypes = new LinkedList<>();
     private static List<Map<Integer, OperatorType>> operatorTypes = new LinkedList<>();
 
-    private static boolean supportTaskFallback = true;
+    private static boolean supportTaskFallback = false;
 
 
     private static final Set<String> SUPPORT_OP_NAME = new HashSet<>();
+    private static final Set<String> SUPPORT_OP_NAME_BASELINE = new HashSet<>();
     private static final Set<String> OP_NAME_OF_SQL = new HashSet<>();
     private static final Set<String> VALID_PARTITION_NAMES = new HashSet<>(
             Arrays.asList("ForwardPartitioner", "KeyGroupStreamPartitioner", "RescalePartitioner", "RebalancePartitioner",
                     "GlobalPartitioner"));
     private static final Set<String> WINDOW_OP_NAMES = new HashSet<>(Arrays.asList(
+            "WindowDeduplicate",
             "WindowAggregate",
             "WindowJoin",
             "GroupWindowAggregate",
@@ -173,43 +198,69 @@ public final class OmniGraphOverride {
         }
         if (performanceMode) {
             // performance mode supports all op temporarily.Some op will be proposed in the future.
+            // GroupTableAggregate: the native Top2 whitelist operator (GroupTableAggregateFunction);
+            // missing here would break BOTH the SQL job-type detection (getJobType) and the
+            // per-operator validation gate (validateOperatorByNameForOmniTask) for Table API plans.
             SUPPORT_OP_NAME.addAll(Arrays.asList(
                     "Calc",
                     "Correlate",
+                    "IntervalJoin",
                     "LookupJoin",
+                    "TemporalJoin",
                     "WatermarkAssigner",
                     "StreamRecordTimestampInserter",
                     "ConstraintEnforcer",
                     "GroupAggregate",
                     "Deduplicate",
-                    "Rank"));
+                    "Rank",
+                    "OverAggregate",
+                    "GroupTableAggregate"));
         } else {
             SUPPORT_OP_NAME.addAll(Arrays.asList(
                     "Calc",
                     "Correlate",
                     "GroupAggregate",
+                    "GroupTableAggregate",
                     "LocalGroupAggregate",
                     "GlobalGroupAggregate",
                     "IncrementalGroupAggregate",
                     "Join",
+                    "IntervalJoin",
                     "LookupJoin",
                     "WindowAggregate",
                     "WindowJoin",
+                    "TemporalJoin",
                     "GroupWindowAggregate",
-                    "Deduplicate",
+                    "Deduplicate", "WindowDeduplicate",
                     "Expand",
                     "GlobalWindowAggregate",
                     "LocalWindowAggregate",
                     "WatermarkAssigner",
                     "Rank",
+                    "Limit",
+                    "WindowRank",
+                    "SortLimit",
+                    "WindowTableFunction",
+                    "SinkMaterializer",
+                    "TemporalSort",
                     "StreamRecordTimestampInserter",
-                    "ConstraintEnforcer"));
+                    "ConstraintEnforcer",
+                    "ChangelogNormalize",
+                    "DropUpdateBefore",
+                    "OverAggregate"));
         }
-        SUPPORT_KAFKA_SCHEMA_TYPE.add("JsonRowDataDeserializationSchema");
+        SUPPORT_KAFKA_SCHEMA_TYPE.addAll(Arrays.asList(
+                "JsonRowDataDeserializationSchema",
+                "DebeziumJsonDeserializationSchema"));
         OP_NAME_OF_SQL.addAll(Arrays.asList("Calc", "Correlate", "GroupAggregate", "LocalGroupAggregate", "GlobalGroupAggregate",
-                "IncrementalGroupAggregate", "Join", "LookupJoin", "WindowAggregate", "WindowJoin", "GroupWindowAggregate",
-                "Deduplicate", "Expand", "GlobalWindowAggregate", "LocalWindowAggregate", "WatermarkAssigner", "Rank",
-                "StreamRecordTimestampInserter", "ConstraintEnforcer"));
+                "IncrementalGroupAggregate", "Join", "LookupJoin", "WindowAggregate", "WindowJoin", "TemporalJoin", "GroupWindowAggregate",
+                "Deduplicate", "WindowDeduplicate", "Expand", "GlobalWindowAggregate", "LocalWindowAggregate", "WatermarkAssigner", "Rank",
+                "Limit", "WindowRank", "SortLimit", "WindowTableFunction", "StreamRecordTimestampInserter", "ConstraintEnforcer",
+                "ChangelogNormalize", "DropUpdateBefore", "SinkMaterializer", "TemporalSort", "IntervalJoin", "OverAggregate"));
+        // Snapshot the baseline whitelist determined by performanceMode, so that setStateBackend()/setNext()
+        // restrictions can be reset per job. Must be taken inside the static block AFTER SUPPORT_OP_NAME is
+        // populated (field initializers would capture the still-empty set).
+        SUPPORT_OP_NAME_BASELINE.addAll(SUPPORT_OP_NAME);
     }
 
     private static boolean isSourceSupportNative = true;
@@ -227,9 +278,24 @@ public final class OmniGraphOverride {
 
     private static boolean isStreamRecordTimestampInserterSupportNative = true;
 
+    // native 时间类型是 int64 毫秒，因此只能表示精度 <= 3。
+    // TIME(0..3) 现已加入（时间向量化已落地）；TIMESTAMP(9)（纳秒）被移除，因为 native
+    // 无法承载——声明支持它会导致静默回退或数据丢失。下方 SINK_SUPPORT_DATA_TYPE 遵循相同的精度规则。
     private static final Set<String> SOURCE_SUPPORT_DATA_TYPE = new HashSet<>(Arrays.asList(
             "BIGINT",
             "INTEGER",
+            "DOUBLE",
+            // CSV source 已按 java.lang.Float.parseFloat 的语义解析 FLOAT（下溢归 0、上溢归 +/-Inf，
+            // 不能用 std::stof，否则 1.17549435e-38 这类值会被误置为 NULL），故 source 侧放行 FLOAT。
+            "FLOAT",
+            "BINARY",
+            "VARBINARY",
+            "DATE",
+            "BOOLEAN",
+            "TIME_WITHOUT_TIME_ZONE(0)",
+            "TIME_WITHOUT_TIME_ZONE(1)",
+            "TIME_WITHOUT_TIME_ZONE(2)",
+            "TIME_WITHOUT_TIME_ZONE(3)",
             "TIMESTAMP_WITHOUT_TIME_ZONE(0)",
             "TIMESTAMP_WITHOUT_TIME_ZONE(1)",
             "TIMESTAMP_WITHOUT_TIME_ZONE(2)",
@@ -239,16 +305,32 @@ public final class OmniGraphOverride {
             "VARCHAR(2000)",
             "VARCHAR(9)",
             "VARCHAR",
+            "CHAR",
             "STRING",
+            "DECIMAL64",
+            "DECIMAL128",
             "TIMESTAMP_WITH_LOCAL_TIME_ZONE(0)",
             "TIMESTAMP_WITH_LOCAL_TIME_ZONE(1)",
             "TIMESTAMP_WITH_LOCAL_TIME_ZONE(2)",
             "TIMESTAMP_WITH_LOCAL_TIME_ZONE(3)"));
 
+    // 与上方 SOURCE_SUPPORT_DATA_TYPE 相同的时间精度规则（仅精度 <= 3）。
+    // 不支持的 sink 类型会静默地把 isSinkSupportNative 置为 false，使整条链回退到 Flink，
+    // 因此精度上限必须与 native 的 int64-毫秒表示保持同步。
     private static final Set<String> SINK_SUPPORT_DATA_TYPE = new HashSet<>(Arrays.asList(
             "BIGINT",
             "BOOLEAN",
             "INTEGER",
+            "DOUBLE",
+            // CSV sink 已能按 24 位有效位精确格式化 FLOAT（收窄后交给 JavaFloatingFormat），
+            // 故 sink 侧放行；其余算子仍由各自 validate 白名单拒绝 FLOAT 并回退。
+            "FLOAT",
+            "DATE",
+            "BOOLEAN",
+            "TIME_WITHOUT_TIME_ZONE(0)",
+            "TIME_WITHOUT_TIME_ZONE(1)",
+            "TIME_WITHOUT_TIME_ZONE(2)",
+            "TIME_WITHOUT_TIME_ZONE(3)",
             "TIMESTAMP_WITHOUT_TIME_ZONE(0)",
             "TIMESTAMP_WITHOUT_TIME_ZONE(1)",
             "TIMESTAMP_WITHOUT_TIME_ZONE(2)",
@@ -257,10 +339,19 @@ public final class OmniGraphOverride {
             "VARCHAR(2147483647)",
             "VARCHAR(2000)",
             "VARCHAR(9)",
+            "VARCHAR",
+            "CHAR",
             "STRING",
+            "MAP",
             "DECIMAL64",
             "DECIMAL128",
+            "BINARY",
+            "VARBINARY",
             "TIMESTAMP_WITH_LOCAL_TIME_ZONE(3)"));
+
+    private static boolean isIntervalOutputType(String type) {
+        return type != null && type.matches("^INTERVAL(?: |_).*$");
+    }
 
 
     public static void setNext() {
@@ -331,11 +422,74 @@ public final class OmniGraphOverride {
             StreamingJobGraphGenerator.OperatorChainInfo chainInfo = chainInfos.get(key);
             List<StreamNode> streamNodes = chainInfo.getAllChainedNodes();
             for (StreamNode node : streamNodes) {
-                nowChainDoSplit = nowChainDoSplit || node.getOperatorName().contains("Window");
+                String operatorName = node.getOperatorName();
+                boolean isWindow = operatorName != null && operatorName.contains("Window");
+                nowChainDoSplit = nowChainDoSplit || isWindow
+                        || isRowTimeIntervalJoin(node) || containsCurrentWatermark(node);
             }
             vertexConfig.setSplitWatermark(otherChainDoSplit || nowChainDoSplit);
         }
         return vertexConfig.isSplitWatermark();
+    }
+    /**
+     * Detect a native row-time interval join from its operator description
+     * ({@code "operator":"RowTimeIntervalJoin"}).
+     *
+     * <p>Row-time interval join keeps caches keyed by event time and emits outer-join padding from
+     * event-time timers, so it must observe watermarks interleaved with the exact rows at which the
+     * upstream watermark assigner would have emitted them. Enabling split-watermark mode on the
+     * feeding {@code WatermarkAssignerOperator} slices a vector batch precisely at those emission
+     * points ({@code WatermarkAssignerOperator::processBatchWatermark}); without it the whole batch
+     * is processed at one (possibly stale) operator time, which can change outer-join padding order
+     * relative to Flink's row-by-row execution. Proc-time interval join is intentionally excluded
+     * because it does not depend on event-time watermarks.
+     */
+    private static boolean isRowTimeIntervalJoin(StreamNode node)
+    {
+        String operatorDescription = node.getOperatorDescription();
+        if (operatorDescription == null || !operatorDescription.trim().startsWith("{")) {
+            return false;
+        }
+        Map<String, Object> descriptionMap = toJsonMap(operatorDescription);
+        return descriptionMap != null
+                && "RowTimeIntervalJoin".equals(descriptionMap.get("operator"))
+                && Boolean.TRUE.equals(descriptionMap.get("isEventTime"));
+    }
+
+    private static boolean containsCurrentWatermark(StreamNode node)
+    {
+        String operatorDescription = node.getOperatorDescription();
+        if (operatorDescription == null || !operatorDescription.trim().startsWith("{")) {
+            return false;
+        }
+        Map<String, Object> descriptionMap = toJsonMap(operatorDescription);
+        return descriptionMap != null && containsCurrentWatermark(descriptionMap);
+    }
+
+    private static boolean containsCurrentWatermark(Object value) {
+        if (value instanceof Map) {
+            Map<?, ?> map = (Map<?, ?>) value;
+            Object functionName = map.get("function_name");
+            if (functionName instanceof String
+                    && "current_watermark".equalsIgnoreCase((String) functionName)) {
+                return true;
+            }
+            for (Object child : map.values()) {
+                if (containsCurrentWatermark(child)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (value instanceof Iterable) {
+            for (Object child : (Iterable<?>) value) {
+                if (containsCurrentWatermark(child)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return false;
     }
 
     private static boolean checkDataStreamSupportTransferSerializer(TypeSerializer<?> typeSerializer) {
@@ -591,6 +745,11 @@ public final class OmniGraphOverride {
         }
         switch (jobType) {
             case SQL:
+                if (operatorName.startsWith("IntervalJoin") && isCheckpointingEnabled(streamGraph)) {
+                    LOG.info("IntervalJoin {} falls back to stock Flink: checkpointing is enabled and "
+                            + "native interval join state snapshots are not implemented", operatorName);
+                    return true;
+                }
                 // check partitioner type
                 if (validatePartitioner(vertexID, node, streamGraph, operatorName)) {
                     return true;
@@ -598,8 +757,7 @@ public final class OmniGraphOverride {
                 LOG.info("validateVertexChainInfoForOmniTask chainInfo of vertex ID {} "
                                 + "has the operator {} with description {}",
                         vertexID, operatorName, operatorDescription);
-                if (validateOperatorByNameForOmniTask(operatorName, operatorDescription,
-                        node.getOperatorFactory())) {
+                if (validateOperatorByNameForOmniTask(streamGraph, node)) {
                     LOG.info("validateVertexChainInfoForOmniTask chainInfo of vertex ID {} "
                             + ": the operator {} is SUITABLE for OmniTask", vertexID, operatorName);
                 } else {
@@ -664,20 +822,37 @@ public final class OmniGraphOverride {
                 String partitionName = edge.getPartitioner().getClass().getSimpleName();
                 LOG.info("Partition strategy for node {}: {}", node.getOperatorName(), partitionName);
                 if (!VALID_PARTITION_NAMES.contains(partitionName)) {
-                    LOG.info("validatePartitionStrategy for the operation {} is false ", operatorName);
+                    LOG.info("Operator {} falls back to stock Flink: partitioner {} is not supported by OmniStream",
+                            operatorName, partitionName);
                     result = false;
                     LOG.info("validateVertexChainInfoForOmniTask chainInfo of vertex ID {} is {}",
                             vertexID, result);
                     return true;
                 }
-                if (supportTaskFallback && (!"ForwardPartitioner".equals(partitionName))) {
+                if (supportTaskFallback && !"ForwardPartitioner".equals(partitionName)
+                        && !isWindowDeduplicateInput(edge, streamGraph, partitionName)) {
                     supportTaskFallback = false;
                 }
             } else {
+                LOG.info("Operator {} falls back to stock Flink: output edge to node {} has no partitioner",
+                        operatorName, edge.getTargetId());
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean isWindowDeduplicateInput(StreamEdge edge, StreamGraph streamGraph, String partitionName) {
+        if (!"KeyGroupStreamPartitioner".equals(partitionName) && !"GlobalPartitioner".equals(partitionName)) {
+            return false;
+        }
+        StreamNode target = streamGraph.getStreamNode(edge.getTargetId());
+        if (target == null || !"WindowDeduplicate".equals(extractOperatorName(target.getOperatorName()))) {
+            return false;
+        }
+        Map<String, Object> description = toJsonMap(target.getOperatorDescription());
+        // Java partitions RowData; the native processor reconstructs its business key from each row.
+        return description != null && "WINDOW_DEDUPLICATE".equals(description.get("nativeOperatorKind"));
     }
 
     public static void generateTypeInfo(Map<Integer, StreamingJobGraphGenerator.OperatorChainInfo> chainInfos) {
@@ -712,7 +887,20 @@ public final class OmniGraphOverride {
     }
 
     public static void clearTypeInfo() {
+        jobType = JobType.NULL;
+        taskTypes.clear();
         operatorTypes.clear();
+        supportTaskFallback = false;
+        isSourceSupportNative = true;
+        isSinkSupportNative = true;
+        isConstraintEnforcerSupportNative = true;
+        isStreamRecordTimestampInserterSupportNative = true;
+        resetSupportedOpNames();
+    }
+
+    private static void resetSupportedOpNames() {
+        SUPPORT_OP_NAME.clear();
+        SUPPORT_OP_NAME.addAll(SUPPORT_OP_NAME_BASELINE);
     }
 
     public static JobType getJobType(Map<Integer, StreamingJobGraphGenerator.OperatorChainInfo> chainInfos) {
@@ -720,6 +908,7 @@ public final class OmniGraphOverride {
         Set<Integer> sinkFallbackNodes = collectSinkFallbackNodes(chainInfos);
         boolean onlySourceAndSink = true;
         List<String> inputTypeList = new ArrayList<>();
+        boolean hasCsvFileSink = false;
         for (StreamingJobGraphGenerator.OperatorChainInfo chainInfo : chainInfos.values()) {
             List<StreamNode> chainedNode = chainInfo.getAllChainedNodes();
             for (StreamNode node : chainedNode) {
@@ -732,6 +921,7 @@ public final class OmniGraphOverride {
                     continue;
                 }
                 if (isSink(operatorName)) {
+                    hasCsvFileSink = hasCsvFileSink || isCsvFileSink(node);
                     jobType = getSinkJobType(node, operatorName, jobType);
                     continue;
                 }
@@ -754,12 +944,64 @@ public final class OmniGraphOverride {
             }
         }
         if (onlySourceAndSink && jobType.equals(JobType.SQL)) {
-            ValidateCalcOPStrategy validate = new ValidateCalcOPStrategy();
-            if (!inputTypeList.isEmpty() && !validate.validateDataTypes(Collections.singletonList(inputTypeList))) {
+            if (!inputTypeList.isEmpty() && !isPassthroughDataTypesSupported(inputTypeList, hasCsvFileSink)) {
                 jobType = JobType.NULL;
             }
         }
         return jobType;
+    }
+
+    /**
+     * Source 直连 Sink 的链上没有 Calc 算子，此时只需确认这些类型在 source 与 sink 两端都受支持。
+     * 历史上该分支把 Calc 的类型白名单当作"类型可承载"的代理判断（例如 DOUBLE 只出现在 Calc 白名单里），
+     * 因此保留它作为并集条件，避免收紧既有用例；同时补上 source/sink 两端的真实判定，
+     * 使 FLOAT 这类"CSV source + CSV sink 都支持、但 Calc 不支持"的类型也能走 native。
+     */
+    // CSV source/sink 专用承载、Calc 白名单刻意排除的类型；只有作业里存在 filesystem+csv 文件 sink 时
+    // 才允许它们从 onlySourceAndSink 闸门直通 native。
+    private static final Set<String> CSV_ONLY_PASSTHROUGH_DATA_TYPE = Collections.singleton("FLOAT");
+    private static final Set<String> CSV_ONLY_SOURCE_DATA_TYPE =
+            new HashSet<>(Arrays.asList("FLOAT", "BINARY", "VARBINARY"));
+
+    /**
+     * 端点能力表（SOURCE/SINK_SUPPORT_DATA_TYPE）只登记不带精度的类型名，而 inputTypeList 里
+     * DECIMAL/VARCHAR/CHAR 往往带精度（如 DECIMAL64(10,2)），与 getInputTypes 做同样的归一化，
+     * 否则会因为这些列判定失败而误伤同链的 FLOAT。
+     */
+    private static String normalizeEndpointType(String type) {
+        String normalized = AbstractValidateOperatorStrategy.stripNotNull(type);
+        if (normalized.matches("^DECIMAL64\\([^)]*\\)$")) {
+            return "DECIMAL64";
+        }
+        if (normalized.matches("^DECIMAL128\\([^)]*\\)$")) {
+            return "DECIMAL128";
+        }
+        if (normalized.matches("^(VARCHAR|CHAR|BINARY|VARBINARY)\\([^)]*\\)$")) {
+            return normalized.substring(0, normalized.indexOf('('));
+        }
+        return normalized;
+    }
+
+    private static boolean isPassthroughDataTypesSupported(List<String> inputTypeList, boolean csvFileSinkInJob) {
+        boolean supportedByEndpoints = true;
+        for (String rawType : inputTypeList) {
+            String type = normalizeEndpointType(rawType);
+            boolean supportedByEnds = SOURCE_SUPPORT_DATA_TYPE.contains(type) && SINK_SUPPORT_DATA_TYPE.contains(type);
+            // FLOAT 的 native 承载能力只存在于 filesystem+csv 流水线（CsvConverter 解析 + CsvRowEncoder 编码），
+            // 其它 sink（Kafka 等）没有等价的编码器；若在这里放行，会把整条链下推 native 后崩溃而不是回退。
+            if (CSV_ONLY_PASSTHROUGH_DATA_TYPE.contains(type) && !csvFileSinkInJob) {
+                supportedByEnds = false;
+            }
+            if (!supportedByEnds) {
+                supportedByEndpoints = false;
+                break;
+            }
+        }
+        if (supportedByEndpoints) {
+            return true;
+        }
+        ValidateCalcOPStrategy validate = new ValidateCalcOPStrategy();
+        return validate.validateDataTypes(Collections.singletonList(inputTypeList));
     }
 
     private static JobType getSinkJobType(StreamNode node, String operatorName, JobType jobType) {
@@ -805,13 +1047,30 @@ public final class OmniGraphOverride {
         } else {
             newJobType = jobType.getCombinationsJobType(JobType.STREAM);
         }
-        for (String type : inputTypeList) {
-            type = AbstractValidateOperatorStrategy.stripNotNull(type);
-            isSourceSupportNative = SOURCE_SUPPORT_DATA_TYPE.contains(type);
-            if (!isSourceSupportNative) {
+        int firstOwnTypeIndex = inputTypeList.size() - countTypesOf(typeSerializerOut);
+        boolean supportedByThisSource = true;
+        for (int typeIndex = 0; typeIndex < inputTypeList.size(); typeIndex++) {
+            String originalType = inputTypeList.get(typeIndex);
+            boolean ownType = typeIndex >= firstOwnTypeIndex;
+            String type = normalizeEndpointType(originalType);
+            supportedByThisSource = SOURCE_SUPPORT_DATA_TYPE.contains(type);
+            // CSV-only 类型只有 filesystem+csv source 有 native 读取路径；这里的判定必须只看
+            // **本节点自己的**类型，否则多 source 作业里后处理的 csv source 会把先前 kafka
+            // source 置下的 false 翻回 true。
+            if (supportedByThisSource && ownType && CSV_ONLY_SOURCE_DATA_TYPE.contains(type)
+                    && !isCsvFileSource(node)) {
+                LOG.info("source {} admits {} only through filesystem+csv, falls back", operatorName, type);
+                supportedByThisSource = false;
+            } else if (ownType && !supportedByThisSource) {
+                LOG.info("Source {} falls back to stock Flink: output column {} has unsupported type '{}'",
+                        operatorName, typeIndex - firstOwnTypeIndex, originalType);
+            }
+            if (!supportedByThisSource) {
                 break;
             }
         }
+        // 任一端点不支持即整作业回退：AND 聚合，避免后一个 source 覆盖前一个的判定结果。
+        isSourceSupportNative = isSourceSupportNative && supportedByThisSource;
         return newJobType;
     }
 
@@ -837,7 +1096,24 @@ public final class OmniGraphOverride {
                 type = "DECIMAL128";
                 LOG.info("converted to DECIMAL128");
             }
-            isSupportNative = SINK_SUPPORT_DATA_TYPE.contains(type);
+            if (type.matches("^CHAR\\([^)]*\\)$")) {
+                type = "CHAR";
+                LOG.info("converted to CHAR");
+            }
+            if (!SINK_SUPPORT_DATA_TYPE.contains(type)) {
+                if (type.matches("^VARCHAR\\([^)]*\\)$")) {
+                    type = "VARCHAR";
+                    LOG.info("converted to VARCHAR");
+                }
+            }
+            isSupportNative = SINK_SUPPORT_DATA_TYPE.contains(type) || isIntervalOutputType(type);
+            // 只有真正的 sink 才需要 CSV-only 约束；ConstraintEnforcer / TimestampInserter 等
+            // 中间节点不编码数据，对它们判定会把带 FLOAT 的纯 CSV 流水线白白打回 stock。
+            if (isSupportNative && isSink(operatorName) && CSV_ONLY_PASSTHROUGH_DATA_TYPE.contains(type)
+                    && !isCsvFileSink(node)) {
+                LOG.info("sink {} admits {} only through filesystem+csv, falls back", operatorName, type);
+                isSupportNative = false;
+            }
             if (!isSupportNative && isCsvSinkLtzExempt(operatorName, type)) {
                 // 通用表只登记了 LTZ(3)，这里按算子名给 csv sink 放行 LTZ(0..2)，不影响
                 // 其它 sink。CHAR/VARCHAR 的长度截断语义尚未对齐，仍由通用表拦下回退。
@@ -850,12 +1126,14 @@ public final class OmniGraphOverride {
                 break;
             }
         }
+        // 任一端点不支持即整作业回退：AND 聚合，避免后一个 sink 覆盖前一个的判定结果。
         if (isSink(operatorName)) {
-            isSinkSupportNative = isSupportNative;
+            isSinkSupportNative = isSinkSupportNative && isSupportNative;
         } else if (isConstraintEnforcer(operatorName)) {
-            isConstraintEnforcerSupportNative = isSupportNative;
+            isConstraintEnforcerSupportNative = isConstraintEnforcerSupportNative && isSupportNative;
         } else if (isStreamRecordTimestampInserter(operatorName)) {
-            isStreamRecordTimestampInserterSupportNative = isSupportNative;
+            isStreamRecordTimestampInserterSupportNative =
+                    isStreamRecordTimestampInserterSupportNative && isSupportNative;
         }
     }
 
@@ -887,14 +1165,16 @@ public final class OmniGraphOverride {
     }
 
     // true for omniTask
-    private static boolean validateOperatorByNameForOmniTask(String operatorName, String operatorDescription,
-                                                             StreamOperatorFactory operatorFactory) {
+    private static boolean validateOperatorByNameForOmniTask(StreamGraph streamGraph, StreamNode node) {
+        String operatorName = node.getOperatorName();
+        String operatorDescription = node.getOperatorDescription();
+        StreamOperatorFactory<?> operatorFactory = node.getOperatorFactory();
         if (isSource(operatorName)) {
-            return validateSource(operatorDescription, operatorFactory);
+            return validateSource(operatorName, operatorDescription, operatorFactory);
         } else if (isSink(operatorName)) {
-            return validateSink(operatorName, operatorFactory);
+            return validateSink(operatorName, operatorDescription, operatorFactory);
         } else if (isConstraintEnforcer(operatorName)) {
-            return validateConstraintEnforcer();
+            return validateConstraintEnforcer(operatorFactory);
         } else if (isStreamRecordTimestampInserter(operatorName)) {
             return validateStreamRecordTimestampInserter();
         } else if (operatorName.contains(": Committer")) {
@@ -908,19 +1188,117 @@ public final class OmniGraphOverride {
                 LOG.info("The operator name {} is not supported.", opSimpleName);
                 return false;
             }
+            if (operatorFactory instanceof SimpleOperatorFactory
+                    && ((SimpleOperatorFactory<?>) operatorFactory).getOperator()
+                            instanceof KeyedMapBundleOperator) {
+                // table.exec.mini-batch.enabled=true 时 stock Flink 将聚合等算子包成
+                // KeyedMapBundleOperator, 由 mini-batch trigger 攒批后 emit changelog 更新对;
+                // native 算子没有 mini-batch 语义(其批边界等于 source 发批), 下推会改变
+                // changelog 节奏导致与 stock 结果不一致(CI 用例 Flink_Native_String_274/302/304),
+                // 因此回退 stock 执行。
+                LOG.info("Mini-batch bundle operator {} falls back to stock Flink: "
+                        + "native has no mini-batch emit semantics", operatorName);
+                return false;
+            }
             if (operatorDescription.contains("INVALID")) {
                 LOG.info("The operator description contains INVALID operator/expressions. ");
                 return false;
             }
             Map<String, Object> jsonMap = toJsonMap(operatorDescription);
+            if (jsonMap == null) {
+                LOG.info("The operator description is not valid JSON: {}", operatorDescription);
+                return false;
+            }
+            if (hasRetractingMinMax(jsonMap)) {
+                LOG.info("{} falls back to Flink because native MIN/MAX does not support retraction.", operatorName);
+                return false;
+            }
 
+            if ("SortLimit".equals(opSimpleName)
+                    && !supportsSortLimitRuntime(streamGraph, node.getParallelism(), jsonMap.get("processFunction"))) {
+                return false;
+            }
             AbstractValidateOperatorStrategy validateStrategy =
                     ValidateOperatorStrategyFactory.getStrategy(opSimpleName);
             return validateStrategy.executeValidateOperator(jsonMap);
         }
     }
 
-    private static boolean validateConstraintEnforcer() {
+    static boolean supportsSortLimitRuntime(StreamGraph graph, int parallelism, Object processFunction) {
+        if (parallelism != 1) {
+            LOG.info("SortLimit falls back to stock Flink: parallelism is {}, expected 1", parallelism);
+            return false;
+        }
+        if ("compatible".equals(graph.getConfiguration()
+                .get(OmniRecoveryOptions.RECOVERY_SAVEPOINT_FORMAT_OPTION))) {
+            LOG.info("SortLimit falls back to stock Flink: compatible savepoint format is not supported by OmniStream");
+            return false;
+        }
+        // These two strategies persist lists of rows in MapState. Heap checkpoints
+        // for these SortLimit states cannot currently be restored.
+        if (isCheckpointingEnabled(graph) && ("AppendOnlyTopNFunction".equals(processFunction)
+                || "RetractableTopNFunction".equals(processFunction))) {
+            StateBackend backend = graph.getStateBackend();
+            if (backend == null) {
+                LOG.info("SortLimit falls back to stock Flink: checkpointing is enabled for {}, "
+                        + "but the state backend is not resolved", processFunction);
+                return false;
+            }
+            if (backend instanceof HashMapStateBackend) {
+                LOG.info("SortLimit falls back to stock Flink: {} does not support checkpoint recovery "
+                        + "with HashMapStateBackend", processFunction);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean hasRetractingMinMax(Map<String, Object> operatorInfo) {
+        Object aggInfo = operatorInfo.get("aggInfoList");
+        if (!(aggInfo instanceof Map)) {
+            return false;
+        }
+        Map<?, ?> aggInfoList = (Map<?, ?>) aggInfo;
+        // Two-phase aggregates can describe the local and global calls separately.
+        for (String key : Arrays.asList("aggregateCalls", "localAggregateCalls", "globalAggregateCalls")) {
+            Object calls = aggInfoList.get(key);
+            if (!(calls instanceof List)) {
+                continue;
+            }
+            for (Object call : (List<?>) calls) {
+                if (!(call instanceof Map)) {
+                    continue;
+                }
+                Map<?, ?> aggregateCall = (Map<?, ?>) call;
+                String implementation = String.valueOf(aggregateCall.get("aggregationFunction"));
+                String implementationName = implementation.substring(implementation.lastIndexOf('.') + 1);
+                if ("MinWithRetractAggFunction".equals(implementationName)
+                        || "MaxWithRetractAggFunction".equals(implementationName)) {
+                    return true;
+                }
+                String name = String.valueOf(aggregateCall.get("name"));
+                int openParen = name.indexOf('(');
+                String function = (openParen < 0 ? name : name.substring(0, openParen))
+                        .replace("$", "").trim().toUpperCase(Locale.ROOT);
+                if ("MIN_RETRACT".equals(function) || "MAX_RETRACT".equals(function)
+                        || (("MIN".equals(function) || "MAX".equals(function))
+                        && Boolean.parseBoolean(String.valueOf(aggregateCall.get("consumeRetraction"))))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean validateConstraintEnforcer(StreamOperatorFactory<?> operatorFactory) {
+        if (jobHasCsvFileSink && operatorFactory instanceof SimpleOperatorFactory) {
+            StreamOperator<?> operator = ((SimpleOperatorFactory<?>) operatorFactory).getOperator();
+            int[] binaryFields = ReflectionUtils.retrievePrivateField(operator, "binaryFieldIndices");
+            if (binaryFields != null && binaryFields.length > 0) {
+                LOG.info("CSV file sink falls back to stock Flink for binary length constraints");
+                return false;
+            }
+        }
         return isConstraintEnforcerSupportNative;
     }
 
@@ -950,6 +1328,86 @@ public final class OmniGraphOverride {
     /** checkpoint 是否开启；开启时 native csv sink 无 pending-file/commit 恢复语义，sink 回退 stock。 */
     private static boolean isCheckpointingEnabled(StreamGraph streamGraph) {
         return streamGraph != null && streamGraph.getCheckpointConfig().isCheckpointingEnabled();
+    }
+
+    /**
+     * 只看 source 配置判定是否 filesystem+csv file source。FLOAT 的 native 读取路径只有
+     * CsvConverter（其它 file format、Kafka JSON 等 source 都没有等价的 FLOAT 解析），因此
+     * FLOAT 只在这类 source 上放行；无法确认时按不支持处理（整链回退 stock），宁可回退不误下推。
+     *
+     * <p>StreamGraph 里 source 节点的 operatorName/operatorDescription 都不携带 format
+     * （描述形如 {@code [1]:TableSourceScan(...)}），format 只能从算子实例里读：FileSource 的
+     * readerFormat 逐层持有 deserialization format，故按字段递归找第一个 csv 相关的类名。
+     */
+    private static boolean isCsvFileSource(StreamNode node) {
+        try {
+            if (!(node.getOperatorFactory() instanceof SourceOperatorFactory)) {
+                return false;
+            }
+            Object source = ReflectionUtils.retrievePrivateField(node.getOperatorFactory(), "source");
+            if (source == null
+                    || !source.getClass().getName().toLowerCase(Locale.ROOT).contains("filesource")) {
+                return false;
+            }
+            return mentionsCsvFormat(source, 0);
+        } catch (Exception e) {
+            LOG.info("Failed to detect filesystem csv source, defaulting to fallback", e);
+            return false;
+        }
+    }
+
+    /** 数一个 serializer 会往 inputTypeList 里追加多少个类型，用来圈出"本节点自己的"类型。 */
+    private static int countTypesOf(TypeSerializer<?> serializer) {
+        try {
+            List<String> probe = new ArrayList<>();
+            buildInputTypes(probe, serializer);
+            return probe.size();
+        } catch (Exception e) {
+            LOG.info("Failed to count input types of serializer", e);
+            return 0;
+        }
+    }
+
+    /** 在算子的字段图里找 format 实现类（深度受限，只看实例字段，跳过 JDK 容器以外的类型）。 */
+    private static boolean mentionsCsvFormat(Object value, int depth) {
+        if (value == null || depth > 3) {
+            return false;
+        }
+        Class<?> type = value.getClass();
+        if (type.isPrimitive() || type.isEnum() || type.isArray() || value instanceof Number
+                || value instanceof CharSequence || value instanceof Boolean) {
+            return false;
+        }
+        if (type.getName().toLowerCase(Locale.ROOT).contains("csv")) {
+            return true;
+        }
+        if (value instanceof Iterable<?>) {
+            for (Object element : (Iterable<?>) value) {
+                if (mentionsCsvFormat(element, depth + 1)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (type.getName().startsWith("java.util.")) {
+            return false;
+        }
+        for (Class<?> cursor = type; cursor != null && cursor != Object.class; cursor = cursor.getSuperclass()) {
+            for (java.lang.reflect.Field field : cursor.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+                    continue;
+                }
+                try {
+                    field.setAccessible(true);
+                    if (mentionsCsvFormat(field.get(value), depth + 1)) {
+                        return true;
+                    }
+                } catch (Exception ignored) {
+                    // 不可访问字段（JDK 模块/句柄）跳过，不影响其余判定
+                }
+            }
+        }
+        return false;
     }
 
     /** 只看 sink 配置（不看行类型/选项）判定是否 filesystem+csv file sink，用于给作业分流。 */
@@ -1065,7 +1523,8 @@ public final class OmniGraphOverride {
 
     /**
      * CSV 行类型门禁：只放行白名单逻辑类型（含 partition 列），嵌套类型、TIMESTAMP(p>3)
-     * 与 DOUBLE/DATE/TIME 等一律回退，类型未知时同样回退。
+     * 与 DATE/TIME 等一律回退，类型未知时同样回退。DOUBLE/FLOAT 由 native 侧按 JDK
+     * Double.toString()/Float.toString() 语义逐字节复现，故在放行之列。
      */
     private static boolean csvSinkRowTypeAllowed(StreamNode node) {
         String operatorName = node.getOperatorName();
@@ -1100,9 +1559,12 @@ public final class OmniGraphOverride {
                 }
                 continue;
             }
-            if (!(type instanceof BigIntType || type instanceof IntType || type instanceof BooleanType
-                    || type instanceof VarCharType || type instanceof CharType
-                    || type instanceof DecimalType)) {
+            if (type.getTypeRoot() == LogicalTypeRoot.TIME_WITHOUT_TIME_ZONE
+                    && ((TimeType) type).getPrecision() != 0) {
+                LOG.info("CSV file sink {} falls back to stock Flink: only TIME(0) is supported", operatorName);
+                return false;
+            }
+            if (!NATIVE_CSV_ROW_TYPES.contains(type.getTypeRoot())) {
                 LOG.info("CSV file sink {} falls back to stock Flink: logical type {} is not supported by "
                         + "native CSV encoding", operatorName, type);
                 return false;
@@ -1209,7 +1671,15 @@ public final class OmniGraphOverride {
                 && value.charAt(0) != '\0' && value.charAt(0) <= 0x7F;
     }
 
-    private static boolean validateSink(String operatorName, StreamOperatorFactory operatorFactory) {
+    public static boolean isUpsertKafkaDescription(String description) {
+        if (description == null || !description.contains("\"upsertMode\"")) {
+            return false;
+        }
+        Map<String, Object> plan = toJsonMap(description);
+        return plan != null && Boolean.TRUE.equals(plan.get("upsertMode"));
+    }
+
+    private static boolean validateSink(String operatorName, String description, StreamOperatorFactory operatorFactory) {
         if (!isSinkSupportNative) {
             return false;
         }
@@ -1217,20 +1687,58 @@ public final class OmniGraphOverride {
                 && !isFileSinkCsvNative) {
             return false;
         }
+        boolean upsert = isUpsertKafkaDescription(description);
         if (!(operatorFactory instanceof SinkWriterOperatorFactory)) {
             return true;
         }
         Sink sink = ((SinkWriterOperatorFactory) operatorFactory).getSink();
         if (!sink.getClass().getSimpleName().equals("KafkaSink")) {
-            return true;
+            if (upsert) {
+                LOG.info("Sink {} falls back to stock Flink: upsert mode requires KafkaSink, got {}",
+                        operatorName, sink.getClass().getSimpleName());
+            }
+            return !upsert;
         }
         Object recordSerializer = ReflectionUtils.retrievePrivateField(sink, "recordSerializer");
-        Object valueSerializationSchema = ReflectionUtils
+        Object valueSerialization = ReflectionUtils
                 .retrievePrivateField(recordSerializer, "valueSerialization");
-        return "JsonRowDataSerializationSchema".equals(valueSerializationSchema.getClass().getSimpleName());
+        if (valueSerialization == null
+                || !"JsonRowDataSerializationSchema".equals(valueSerialization.getClass().getSimpleName())) {
+            LOG.info("Sink {} falls back to stock Flink: Kafka value serializer must be "
+                            + "JsonRowDataSerializationSchema, got {}",
+                    operatorName, valueSerialization == null ? null : valueSerialization.getClass().getSimpleName());
+            return false;
+        }
+        if (!upsert) {
+            return true;
+        }
+        Object keySerialization = ReflectionUtils.retrievePrivateField(recordSerializer, "keySerialization");
+        boolean supported = keySerialization != null
+                && "JsonRowDataSerializationSchema".equals(keySerialization.getClass().getSimpleName())
+                && Boolean.FALSE.equals(ReflectionUtils.retrievePrivateField(recordSerializer, "hasMetadata"))
+                && ReflectionUtils.retrievePrivateField(recordSerializer, "partitioner") == null
+                && validateUpsertKafkaSerialization(keySerialization)
+                && validateUpsertKafkaSerialization(valueSerialization);
+        if (!supported) {
+            LOG.info("Sink {} falls back to stock Flink: unsupported upsert Kafka serialization options, "
+                    + "metadata, or partitioner", operatorName);
+            return false;
+        }
+        if (!validateUpsertKafkaKey(toJsonMap(description), "physicalTypes")) {
+            LOG.info("Sink {} falls back to stock Flink: unsupported upsert Kafka key columns", operatorName);
+            return false;
+        }
+        return true;
     }
 
-    private static boolean validateSource(String operatorDescription, StreamOperatorFactory operatorFactory) {
+    private static boolean validateUpsertKafkaSerialization(Object schema) {
+        Object timestampFormat = ReflectionUtils.retrievePrivateField(schema, "timestampFormat");
+        return "SQL".equals(String.valueOf(timestampFormat))
+                && Boolean.FALSE.equals(ReflectionUtils.retrievePrivateField(schema, "encodeDecimalAsPlainNumber"));
+    }
+
+    private static boolean validateSource(String operatorName, String operatorDescription,
+                                          StreamOperatorFactory operatorFactory) {
         if (!isSourceSupportNative) {
             return false;
         }
@@ -1251,11 +1759,17 @@ public final class OmniGraphOverride {
                 return false;
             }
         }
-        // VALUES-based sources (SimpleInputFormatOperatorFactory) are not supported
-        // in native SQL execution because OmniStream does not handle them
+        // VALUES-based sources (SimpleInputFormatOperatorFactory): the description is injected by
+        // CommonExecValues during planning (format=values, tuples, outputTypes, outputNames, batch).
+        // They are executed natively only when the description is complete and every output type is
+        // within the native VALUES whitelist; otherwise fall back to Flink.
         if (operatorFactory instanceof SimpleInputFormatOperatorFactory) {
-            LOG.info("validateSource: VALUES-based source (SimpleInputFormatOperatorFactory) is not supported for native execution");
-            return false;
+            Map<String, Object> jsonMap = toJsonMap(operatorDescription);
+            if (jsonMap == null) {
+                LOG.info("Source {} falls back to stock Flink: invalid VALUES source description", operatorName);
+                return false;
+            }
+            return new ValidateValuesOPStrategy().executeValidateOperator(jsonMap);
         }
         if (!operatorDescription.contains("originDescription")) {
             return true;
@@ -1265,19 +1779,199 @@ public final class OmniGraphOverride {
          * Check if jsonMap is null to prevent NullPointerException
          */
         if (jsonMap == null) {
+            LOG.info("Source {} falls back to stock Flink: invalid source description", operatorName);
             return false;
         }
-        if (!jsonMap.containsKey("deserializationSchema")
-                || !(jsonMap.get("deserializationSchema") instanceof String)
-                || !SUPPORT_KAFKA_SCHEMA_TYPE.contains((String) jsonMap.get("deserializationSchema"))) {
+        Object deserializationSchema = jsonMap.get("deserializationSchema");
+        if (!(deserializationSchema instanceof String) || !SUPPORT_KAFKA_SCHEMA_TYPE.contains(deserializationSchema)) {
+            LOG.info("Source {} falls back to stock Flink: unsupported Kafka deserialization schema {}",
+                    operatorName, deserializationSchema);
             return false;
         }
-        if (!jsonMap.containsKey("hasMetadata") || !(jsonMap.get("hasMetadata") instanceof Boolean)
+        boolean isDebezium = "DebeziumJsonDeserializationSchema"
+                .equals(jsonMap.get("deserializationSchema"));
+        if (isDebezium) {
+            if (!validateDebeziumSource(jsonMap)) {
+                return false;
+            }
+            Object hasMetadata = jsonMap.get("hasMetadata");
+            Object declaredMetadata = jsonMap.get("debeziumMetadata");
+            boolean declaresMetadata = declaredMetadata instanceof List
+                    && !((List<?>) declaredMetadata).isEmpty();
+            if (!(hasMetadata instanceof Boolean) || ((Boolean) hasMetadata) != declaresMetadata) {
+                LOG.info("Inconsistent Debezium hasMetadata/debeziumMetadata, fall back to Flink.");
+                return false;
+            }
+        } else if (!jsonMap.containsKey("hasMetadata")
+                || !(jsonMap.get("hasMetadata") instanceof Boolean)
                 || (Boolean) jsonMap.get("hasMetadata")) {
+            LOG.info("Source {} falls back to stock Flink: Kafka hasMetadata must be false, got {}",
+                    operatorName, jsonMap.get("hasMetadata"));
             return false;
         }
-        return jsonMap.containsKey("watermarkStrategy") && (jsonMap.get("watermarkStrategy") instanceof String)
-                && !((String) jsonMap.get("watermarkStrategy")).isEmpty();
+        Object watermarkStrategy = jsonMap.get("watermarkStrategy");
+        if (!(watermarkStrategy instanceof String) || ((String) watermarkStrategy).isEmpty()) {
+            LOG.info("Source {} falls back to stock Flink: Kafka watermarkStrategy is missing or invalid", operatorName);
+            return false;
+        }
+        if (Boolean.TRUE.equals(jsonMap.get("upsertMode")) && !validateUpsertKafkaKey(jsonMap, "outputTypes")) {
+            LOG.info("Source {} falls back to stock Flink: unsupported upsert Kafka key columns", operatorName);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * upsert-kafka 主键校验，source 与 sink 共享同一契约：原生 upsert-kafka source
+     * {@code DynamicKafkaDeserializationSchema} 与 sink {@code DynamicKafkaRecordSerializationSchema}
+     * 均支持复合主键及白名单内非 BIGINT 主键列类型，因此两侧统一收敛到
+     * {@link ValidateChangelogNormalizeOPStrategy#supportsGroupKeyColumns}（与 ChangelogNormalize
+     * 分组键语义共享唯一来源），避免两侧契约分叉。
+     *
+     * <p>包可见以便同包单测覆盖（复合键 / 单键各一条校验用例）。
+     */
+    static boolean validateUpsertKafkaKey(Map<String, Object> description, String fieldTypes) {
+        Object keyProjection = description.get("keyProjection");
+        Object rowTypes = description.get(fieldTypes);
+        if (!(keyProjection instanceof List) || !(rowTypes instanceof List)) {
+            return false;
+        }
+        List<?> keys = (List<?>) keyProjection;
+        List<?> types = (List<?>) rowTypes;
+        return ValidateChangelogNormalizeOPStrategy.supportsGroupKeyColumns(types, keys);
+    }
+
+    /**
+     * Native metadata columns supported by the Debezium JSON source. {@code source.properties}
+     * is MAP-typed and deliberately excluded: that column falls back to the Java runtime.
+     */
+    private static final Set<String> DEBEZIUM_NATIVE_METADATA = new HashSet<>(Arrays.asList(
+            "schema",
+            "ingestion-timestamp",
+            "source.timestamp",
+            "source.database",
+            "source.schema",
+            "source.table"));
+
+    /**
+     * Validates the native debezium-json source contract:
+     * <ul>
+     *   <li>Only the scalar format metadata columns (schema, ingestion-timestamp, source.*) are
+     *       natively supported. The MAP-typed {@code source.properties} column falls back to the
+     *       Java runtime, matching Flink's semantics.</li>
+     *   <li>Native temporal columns are limited to millisecond precision (precision &le; 3), so
+     *       higher-precision TIMESTAMP/TIME columns must fall back to Java to avoid data loss.</li>
+     * </ul>
+     */
+    static boolean validateDebeziumSource(Map<String, Object> jsonMap) {
+        Object metadata = jsonMap.get("debeziumMetadata");
+        if (metadata instanceof List) {
+            for (Object key : (List<?>) metadata) {
+                if (!(key instanceof String) || !DEBEZIUM_NATIVE_METADATA.contains((String) key)) {
+                    LOG.info("debezium-json metadata '{}' is not native, fall back to Flink.", key);
+                    return false;
+                }
+            }
+        }
+        Object outputTypes = jsonMap.get("outputTypes");
+        if (!(outputTypes instanceof List)) {
+            return false;
+        }
+        for (Object typeObj : (List<?>) outputTypes) {
+            if (!(typeObj instanceof String)) {
+                return false;
+            }
+            String type = AbstractValidateOperatorStrategy.stripNotNull((String) typeObj);
+            if (isHighPrecisionTemporalType(type)) {
+                LOG.info("debezium-json temporal type '{}' exceeds native millisecond precision, fall back to Flink.",
+                        type);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isHighPrecisionTemporalType(String type) {
+        if (type.startsWith("TIMESTAMP_WITHOUT_TIME_ZONE(")
+                || type.startsWith("TIMESTAMP_WITH_LOCAL_TIME_ZONE(")
+                || type.startsWith("TIMESTAMP(")
+                || type.startsWith("TIME_WITHOUT_TIME_ZONE(")) {
+            int open = type.indexOf('(');
+            int close = type.indexOf(')');
+            if (open >= 0 && close > open) {
+                try {
+                    return Integer.parseInt(type.substring(open + 1, close).trim()) > 3;
+                } catch (NumberFormatException e) {
+                    return true;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Checks whether the chained node list contains a VALUES-based source
+     * (SimpleInputFormatOperatorFactory, i.e. the StreamExecValues InputFormat source).
+     */
+    private static boolean containsValuesSource(List<StreamNode> chainedNode) {
+        for (StreamNode node : chainedNode) {
+            if (node.getOperatorFactory() instanceof SimpleInputFormatOperatorFactory) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Checks whether any operator in the chained node list declares a BINARY/VARBINARY output type.
+     *
+     * <p>Flink restructures VALUES rows containing non-literal expressions (e.g. CAST) into a
+     * LogicalValues.createOneRow seed plus Calc projections, so the BINARY/VARBINARY columns may
+     * live in the downstream Calc nodes rather than in the VALUES source itself. The native Calc
+     * codegen cannot evaluate BINARY/VARBINARY literals (would hang), so such a chain must fall
+     * back to Flink.
+     */
+    private static boolean chainContainsBinaryOrVarbinaryOutput(List<StreamNode> chainedNode) {
+        for (StreamNode node : chainedNode) {
+            String operatorDescription = node.getOperatorDescription();
+            if (operatorDescription == null || operatorDescription.trim().isEmpty()) {
+                continue;
+            }
+            Map<String, Object> jsonMap = toJsonMap(operatorDescription);
+            if (jsonMap == null || !(jsonMap.get("outputTypes") instanceof List)) {
+                continue;
+            }
+            for (Object typeObj : (List<?>) jsonMap.get("outputTypes")) {
+                if (!(typeObj instanceof String)) {
+                    continue;
+                }
+                String type = AbstractValidateOperatorStrategy.stripNotNull((String) typeObj).trim();
+                if (type.startsWith("BINARY") || type.startsWith("VARBINARY")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Checks whether the whole job contains a VALUES-driven chain with BINARY/VARBINARY output.
+     *
+     * <p>Such a job would otherwise run in Java→native mixed mode (VALUES vertex falls back while
+     * the Sink stays native), where the native Java-RowData→VectorBatch conversion
+     * (OmniAbstractStreamTaskNetworkInput::createOutputBatch) is incomplete and crashes. The whole
+     * job must fall back to Flink to produce correct output.
+     */
+    public static boolean isJobContainsValuesBinaryChain(
+            Map<Integer, StreamingJobGraphGenerator.OperatorChainInfo> chainInfos) {
+        for (StreamingJobGraphGenerator.OperatorChainInfo chainInfo : chainInfos.values()) {
+            List<StreamNode> chainedNode = chainInfo.getAllChainedNodes();
+            if (containsValuesSource(chainedNode) && chainContainsBinaryOrVarbinaryOutput(chainedNode)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Map<String, Object> toJsonMap(String operatorDescription) {
@@ -1502,6 +2196,9 @@ public final class OmniGraphOverride {
         Set<Integer> sinkFallbackNodes = collectSinkFallbackNodes(chainInfos);
         boolean onlySourceAndSink = true;
         List<String> inputTypeList = new ArrayList<>();
+        // Detected from the chain itself: the job-wide flag is refreshed later, in
+        // validateVertexForOmniTask, which never runs once this gate degrades the job type.
+        boolean hasCsvFileSink = false;
         for (StreamingJobGraphGenerator.OperatorChainInfo chainInfo : chainInfos.values()) {
             List<StreamNode> chainedNode = chainInfo.getAllChainedNodes();
             for (int i = chainedNode.size() - 1; i >= 0; i--) {
@@ -1520,6 +2217,7 @@ public final class OmniGraphOverride {
                     }
                 }
                 if (isSink(operatorName)) {
+                    hasCsvFileSink = hasCsvFileSink || isCsvFileSink(node);
                     if (isSinkSql(node, operatorName)) {
                         getInputTypes(node);
                         continue;
@@ -1545,8 +2243,7 @@ public final class OmniGraphOverride {
             }
         }
         if (onlySourceAndSink) {
-            ValidateCalcOPStrategy validate = new ValidateCalcOPStrategy();
-            if (!inputTypeList.isEmpty() && !validate.validateDataTypes(Collections.singletonList(inputTypeList))) {
+            if (!inputTypeList.isEmpty() && !isPassthroughDataTypesSupported(inputTypeList, hasCsvFileSink)) {
                 jobType = jobType.getCombinationsJobType(JobType.SQL_STREAM);
             }
         }

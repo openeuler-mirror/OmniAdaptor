@@ -26,9 +26,18 @@ import java.util.Set;
 public abstract class AbstractValidateOperatorStrategy {
 
     public static final Map<String, Integer> RexTypeToIdMap = new HashMap<>();
+    // 所有 validate 策略共用的类型白名单。OVERLAPS 自身仍在 RexNodeUtil 中拒绝精度大于 3
+    // 的 TIME/TIMESTAMP；这里保留基线已有的 TIMESTAMP(9)，避免改变其他表达式的支持范围。
+    // INT 与 INTEGER 等价：planner 侧 description 的类型字符串两种写法都可能出现
+    // （Table API flatAggregate 的输出类型字符串化为 INT），白名单需要两者都认。
     protected static final Set<String> SUPPORT_DATA_TYPE = new HashSet<>(Arrays.asList(
             "BIGINT",
+            "INT",
             "INTEGER",
+            "TIME_WITHOUT_TIME_ZONE(0)",
+            "TIME_WITHOUT_TIME_ZONE(1)",
+            "TIME_WITHOUT_TIME_ZONE(2)",
+            "TIME_WITHOUT_TIME_ZONE(3)",
             "TIMESTAMP_WITHOUT_TIME_ZONE(0)",
             "TIMESTAMP_WITHOUT_TIME_ZONE(1)",
             "TIMESTAMP_WITHOUT_TIME_ZONE(2)",
@@ -39,10 +48,14 @@ public abstract class AbstractValidateOperatorStrategy {
             "VARCHAR(2000)",
             "VARCHAR(9)",
             "STRING",
+            "CHAR",
             "BOOLEAN",
             "DECIMAL64",
             "DECIMAL128",
             "TIMESTAMP_WITH_LOCAL_TIME_ZONE(3)"));
+
+    private static final Set<String> SUPPORT_JOIN_KEY_TYPES = new HashSet<>(Arrays.asList("INTEGER", "BIGINT", "VARCHAR"));
+
     private static final Logger LOG = LoggerFactory.getLogger(AbstractValidateOperatorStrategy.class);
 
     static {
@@ -79,27 +92,14 @@ public abstract class AbstractValidateOperatorStrategy {
 
     public boolean validateDataTypes(List<List<String>> dataTypesList) {
         return dataTypesList.stream()
-                // match DECIMAL64 and DECIMAL128
                 .flatMap(List::stream)
                 .allMatch(type -> {
                     String originalType = type;
                     type = stripNotNull(type);
-                    if (type.matches("^VARCHAR\\([^)]*\\)$")) {
-                        type = "VARCHAR";
-                        LOG.info("converted to VARCHAR");
-                    }
+                    type = normalizeDataType(type);
 
-                    if (type.matches("^DECIMAL64\\([^)]*\\)$")) {
-                        type = "DECIMAL64";
-                        LOG.info("converted to DECIMAL64");
-                    }
-
-                    if (type.matches("^DECIMAL128\\([^)]*\\)$")) {
-                        type = "DECIMAL128";
-                        LOG.info("converted to DECIMAL128");
-                    }
                     if (!SUPPORT_DATA_TYPE.contains(type)) {
-                        LOG.info("Unsupported data type: '{}' (original: '{}')", type, originalType);
+                        LOG.warn("Unsupported data type: '{}' (original: '{}')", type, originalType);
                         return false;
                     }
                     return true;
@@ -115,6 +115,48 @@ public abstract class AbstractValidateOperatorStrategy {
         return dataTypes;
     }
 
+    /**
+     * Validate equi join keys
+     */
+    protected static boolean validateJoinKeyType(String leftType, String rightType) {
+        String normalizedLeftType = normalizeDataType(stripNotNull(leftType));
+        String normalizedRightType = normalizeDataType(stripNotNull(rightType));
+
+        if (!normalizedLeftType.equals(normalizedRightType)) {
+            LOG.warn("Left join key type is not equal to the right join key type, leftType: {}, rightType: {}", leftType, rightType);
+        }
+
+
+        if (!SUPPORT_JOIN_KEY_TYPES.contains(normalizedLeftType)) {
+            LOG.warn("Unsupported join key type: {}", leftType);
+            return false;
+        }
+
+        return true;
+    }
+
+    public static String normalizeDataType(String dataType) {
+        if (dataType == null) {
+            LOG.warn("Normalized a null data type.");
+            return null;
+        }
+        if (dataType.matches("^VARCHAR\\([^)]*\\)$")) {
+            LOG.info("Normalized VARCHAR: '{}' -> 'VARCHAR'", dataType);
+            dataType = "VARCHAR";
+        }
+
+        if (dataType.matches("^DECIMAL64\\([^)]*\\)$")) {
+            LOG.info("Normalized DECIMAL64: '{}' -> 'DECIMAL64'", dataType);
+            dataType = "DECIMAL64";
+        }
+
+        if (dataType.matches("^DECIMAL128\\([^)]*\\)$")) {
+            LOG.info("Normalized DECIMAL128: '{}' -> 'DECIMAL128'", dataType);
+            dataType = "DECIMAL128";
+        }
+        return dataType;
+    }
+
     protected String getStringInfo(Map<String, Object> jsonMap, String name) {
         Object info = jsonMap.get(name);
         if (info instanceof String) {
@@ -124,10 +166,14 @@ public abstract class AbstractValidateOperatorStrategy {
         }
     }
 
-    /** Removes the nullability suffix added to operator descriptions before type matching. */
+    /**
+     * 剥离类型字符串末尾的 NOT NULL 后缀，兼容 DescriptionUtil.getFieldType() 追加的 nullable 信息。
+     */
     public static String stripNotNull(String type) {
         if (type != null && type.endsWith(" NOT NULL")) {
-            return type.substring(0, type.length() - " NOT NULL".length());
+            String stripped = type.substring(0, type.length() - " NOT NULL".length());
+            LOG.info("stripNotNull: '{}' -> '{}'", type, stripped);
+            return stripped;
         }
         return type;
     }

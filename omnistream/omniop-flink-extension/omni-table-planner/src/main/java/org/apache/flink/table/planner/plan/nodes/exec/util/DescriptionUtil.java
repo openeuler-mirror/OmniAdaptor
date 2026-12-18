@@ -60,6 +60,9 @@ public class DescriptionUtil {
                 typeName += "(" + varcharType.getLength() + ")";
             }
         }
+        if (typeRoot == LogicalTypeRoot.TIME_WITHOUT_TIME_ZONE && fieldType instanceof TimeType) {
+            typeName += "(" + ((TimeType) fieldType).getPrecision() + ")";
+        }
         if (typeRoot == LogicalTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE
                 || typeRoot == LogicalTypeRoot.TIMESTAMP_WITH_TIME_ZONE
                 || typeRoot == LogicalTypeRoot.TIMESTAMP_WITH_LOCAL_TIME_ZONE) {
@@ -78,7 +81,7 @@ public class DescriptionUtil {
                 DecimalType decimalType = (DecimalType) fieldType;
                 Integer precision = decimalType.getPrecision();
                 Integer scale = decimalType.getScale();
-                if (precision > 19) {
+                if (precision >= 19) {
                     typeName += "128";
                 } else {
                     typeName += "64";
@@ -86,14 +89,19 @@ public class DescriptionUtil {
                 typeName += "(" + precision.toString() + "," + scale.toString() + ")";
             }
         }
-        // Preserve nullability in operator descriptions consumed by SavepointAdaptor.
+        // 追加 NOT NULL 后缀，保留 nullable 信息供 C++ 侧 SavepointAdaptor 解析
         if (!fieldType.isNullable()) {
             typeName += " NOT NULL";
         }
         return typeName;
     }
 
-    /** Preserve RAW class and serializer metadata in aggregate accumulator types. */
+    /**
+     * Serialize an aggregate accumulator type for the native operator description.
+     *
+     * @param LogicalType accType
+     * @return String
+     */
     public static String toAccTypeString(LogicalType accType) {
         try {
             return accType.asSerializableString();

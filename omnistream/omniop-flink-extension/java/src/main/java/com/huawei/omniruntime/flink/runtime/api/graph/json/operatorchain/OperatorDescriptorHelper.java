@@ -16,6 +16,7 @@ import com.huawei.omniruntime.flink.runtime.api.graph.json.JsonHelper;
 import com.huawei.omniruntime.flink.runtime.api.graph.json.operatorchain.tablescan.CSVFormatPOJO;
 import com.huawei.omniruntime.flink.runtime.api.graph.json.operatorchain.tablescan.JoinSourceFormatPOJO;
 import com.huawei.omniruntime.flink.runtime.api.graph.json.operatorchain.tablescan.KafkaFormatPojo;
+import com.huawei.omniruntime.flink.streaming.api.graph.OmniGraphOverride;
 import com.huawei.omniruntime.flink.runtime.api.graph.json.operatorchain.tablescan.NexmarkFormatPOJO;
 import com.huawei.omniruntime.flink.table.types.logical.LogicalTypeDescriptor;
 import com.huawei.omniruntime.flink.utils.ReflectionUtils;
@@ -39,7 +40,9 @@ import org.apache.flink.api.java.typeutils.runtime.TupleSerializer;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.file.src.FileSource;
 import org.apache.flink.connector.file.src.impl.StreamFormatAdapter;
+import org.apache.flink.connector.file.src.reader.BulkFormat;
 import org.apache.flink.connector.file.src.reader.StreamFormat;
+import org.apache.flink.connector.file.table.LimitableBulkFormat;
 import org.apache.flink.connector.file.table.RowDataPartitionComputer;
 import org.apache.flink.formats.csv.CsvReaderFormat;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.core.JsonProcessingException;
@@ -106,9 +109,12 @@ public class OperatorDescriptorHelper {
                 operatorFactory.getStreamOperatorClass(userCodeClassloader).getCanonicalName());
         fillBasicOperatorDescriptions(opDesc, operatorFactory, operatorConfig, userCodeClassloader);
         if (operatorFactory instanceof org.apache.flink.streaming.api.operators.SimpleInputFormatOperatorFactory) {
-            LOG.info("operatorFactory is {}", operatorFactory.getClass().getCanonicalName());
-            // Add format field for VALUES-based sources to prevent native crash
-            // when the source description is sent to OmniStream native code
+            // VALUES-based sources: the full JSON description (format=values, tuples, outputTypes,
+            // outputNames, batch) is injected by CommonExecValues during planning and carried by the
+            // StreamConfig, so it is passed through verbatim to the native side. The format field is
+            // only ensured as a defensive fallback for non-injected legacy InputFormat sources.
+            LOG.info("operatorFactory is {} (VALUES source description passed through)",
+                    operatorFactory.getClass().getCanonicalName());
             String currentDesc = opDesc.getDescription();
             if (currentDesc != null && !currentDesc.isEmpty()) {
                 try {
@@ -118,7 +124,7 @@ public class OperatorDescriptorHelper {
                         opDesc.setDescription(descJson.toString());
                     }
                 } catch (Exception e) {
-                    LOG.warn("Failed to add format field to VALUES source description", e);
+                    LOG.warn("Failed to ensure format field in VALUES source description", e);
                 }
             }
         } else if (operatorFactory instanceof org.apache.flink.streaming.api.operators.SourceOperatorFactory) {
@@ -197,25 +203,33 @@ public class OperatorDescriptorHelper {
             return;
         }
         RowType rowType = ReflectionUtils.retrievePrivateField(valueSerializationSchema, "rowType");
-        List<RowType.RowField> inputFields = rowType.getFields();
-        List<String> inputTypeList = new ArrayList<>();
-        List<String> inputFieldList = new ArrayList<>();
-        for (RowType.RowField field : inputFields) {
-            LogicalType fieldType = field.getType();
-            if (fieldType.getTypeRoot() == LogicalTypeRoot.ROW) {
-                List<RowType.RowField> subFields = ((RowType) field.getType()).getFields();
-                // save the offset and subfield cnt and expand row
-                for (RowType.RowField rowField : subFields) {
-                    inputTypeList.add(getFieldType(rowField.getType()));
-                    inputFieldList.add(rowField.getName());
+        if (OmniGraphOverride.isUpsertKafkaDescription(opDesc.getDescription())) {
+            jsonMap.putAll(new JSONObject(opDesc.getDescription()).toMap());
+            Object keySerialization = ReflectionUtils.retrievePrivateField(recordSerializer, "keySerialization");
+            RowType keyType = ReflectionUtils.retrievePrivateField(keySerialization, "rowType");
+            jsonMap.put("keyFieldNames", keyType.getFieldNames());
+            jsonMap.put("valueFieldNames", rowType.getFieldNames());
+        } else {
+            List<RowType.RowField> inputFields = rowType.getFields();
+            List<String> inputTypeList = new ArrayList<>();
+            List<String> inputFieldList = new ArrayList<>();
+            for (RowType.RowField field : inputFields) {
+                LogicalType fieldType = field.getType();
+                if (fieldType.getTypeRoot() == LogicalTypeRoot.ROW) {
+                    List<RowType.RowField> subFields = ((RowType) field.getType()).getFields();
+                    // save the offset and subfield cnt and expand row
+                    for (RowType.RowField rowField : subFields) {
+                        inputTypeList.add(getFieldType(rowField.getType()));
+                        inputFieldList.add(rowField.getName());
+                    }
+                } else {
+                    inputTypeList.add(getFieldType(fieldType));
+                    inputFieldList.add(field.getName());
                 }
-            } else {
-                inputTypeList.add(getFieldType(fieldType));
-                inputFieldList.add(field.getName());
             }
+            jsonMap.put("inputTypes", inputTypeList);
+            jsonMap.put("inputFields", inputFieldList);
         }
-        jsonMap.put("inputTypes", inputTypeList);
-        jsonMap.put("inputFields", inputFieldList);
         try {
             jsonString = objectMapper.writeValueAsString(jsonMap);
         } catch (JsonProcessingException e) {
@@ -231,6 +245,9 @@ public class OperatorDescriptorHelper {
         if (typeRoot == LogicalTypeRoot.VARCHAR) {
             VarCharType varcharType = (VarCharType) fieldType;
             typeName += "(" + varcharType.getLength() + ")";
+        }
+        if (typeRoot == LogicalTypeRoot.TIME_WITHOUT_TIME_ZONE && fieldType instanceof TimeType) {
+            typeName += "(" + ((TimeType) fieldType).getPrecision() + ")";
         }
         if (typeRoot == LogicalTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE
             || typeRoot == LogicalTypeRoot.TIMESTAMP_WITH_TIME_ZONE
@@ -322,7 +339,15 @@ public class OperatorDescriptorHelper {
 
     private static void handleCsvReaderFormat(SourceOperatorFactory<?> sourceOperatorFactory, OperatorPOJO opDesc) {
         FileSource fileSource = ReflectionUtils.retrievePrivateField(sourceOperatorFactory, "source");
-        StreamFormatAdapter streamFormatAdapter = ReflectionUtils.retrievePrivateField(fileSource, "readerFormat");
+        BulkFormat<?, ?> readerFormat = ReflectionUtils.retrievePrivateField(fileSource, "readerFormat");
+        // The planner pushes a stream-side LIMIT into the file scan (the plan shows
+        // TableSourceScan(..., limit=[n])), which wraps the reader format in
+        // LimitableBulkFormat. Unwrap it to reach the CSV stream format; the limit
+        // itself is re-enforced by the downstream Limit(Rank) operator.
+        if (readerFormat instanceof LimitableBulkFormat) {
+            readerFormat = ReflectionUtils.retrievePrivateField(readerFormat, "format");
+        }
+        StreamFormatAdapter streamFormatAdapter = (StreamFormatAdapter) readerFormat;
         StreamFormat streamFormat = ReflectionUtils.retrievePrivateField(streamFormatAdapter, "streamFormat");
         if (streamFormat instanceof CsvReaderFormat) {
             org.apache.flink.core.fs.Path[] inputPaths = ReflectionUtils.retrievePrivateField(fileSource, "inputPaths");
@@ -353,6 +378,8 @@ public class OperatorDescriptorHelper {
             csvFormatPOJO.setFormat("csv");
             csvFormatPOJO.setFilePath(inputPaths[0].toString());
             csvFormatPOJO.setNullValue(csvSchema.getNullValueString());
+            csvFormatPOJO.setIgnoreParseErrors(
+                    ReflectionUtils.retrievePrivateField(streamFormat, "ignoreParseErrors"));
             csvFormatPOJO.setSelectFields(csvSelectFieldToProjectFieldMapping);
             csvFormatPOJO.setCsvSelectFieldToProjectFieldMapping(csvSelectFieldToProjectFieldMapping);
             csvFormatPOJO.setCsvSelectFieldToCsvFieldMapping(csvSelectFieldToCsvFieldMapping);
@@ -801,35 +828,27 @@ public class OperatorDescriptorHelper {
      *     （OmniGraphOverride 的 csvSinkRowTypeAllowed 用同一映射提前回退）。
      */
     public static String nativeInputTypeName(LogicalType type) {
-        if (type instanceof BigIntType) {
-            return "BIGINT";
+        switch (type.getTypeRoot()) {
+            case BIGINT:
+            case INTEGER:
+            case BOOLEAN:
+            case DOUBLE:
+            case FLOAT:
+            case VARCHAR:
+            case CHAR:
+            case DATE:
+            case TIME_WITHOUT_TIME_ZONE:
+            case TIMESTAMP_WITHOUT_TIME_ZONE:
+            case TIMESTAMP_WITH_LOCAL_TIME_ZONE:
+            case BINARY:
+            case VARBINARY:
+                return type.getTypeRoot().name();
+            case DECIMAL:
+                DecimalType decimalType = (DecimalType) type;
+                return "DECIMAL(" + decimalType.getPrecision() + "," + decimalType.getScale() + ")";
+            default:
+                return null;
         }
-        if (type instanceof IntType) {
-            return "INTEGER";
-        }
-        if (type instanceof BooleanType) {
-            return "BOOLEAN";
-        }
-        if (type instanceof DoubleType) {
-            return "DOUBLE";
-        }
-        if (type instanceof VarCharType) {
-            return "VARCHAR";
-        }
-        if (type instanceof CharType) {
-            return "CHAR";
-        }
-        if (type instanceof DecimalType) {
-            DecimalType decimalType = (DecimalType) type;
-            return "DECIMAL(" + decimalType.getPrecision() + "," + decimalType.getScale() + ")";
-        }
-        if (type instanceof TimestampType) {
-            return "TIMESTAMP_WITHOUT_TIME_ZONE";
-        }
-        if (type instanceof LocalZonedTimestampType) {
-            return "TIMESTAMP_WITH_LOCAL_TIME_ZONE";
-        }
-        return null;
     }
 
     private static JSONObject rewriteToOmniDatatypes(String description) {
@@ -837,7 +856,7 @@ public class OperatorDescriptorHelper {
         try {
             jsonObject = new JSONObject(description);
         } catch (JSONException e) {
-            LOG.error("Description is not JSON format {}", description, e);
+            LOG.warn("Description is not JSON format {}", description);
         }
         return jsonObject;
     }

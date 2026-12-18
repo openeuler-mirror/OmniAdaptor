@@ -810,6 +810,10 @@ public class StreamingJobGraphGenerator {
     private void overrideVertices() {
         // The input para is the entire job chain.
         // the member jobType, taskTypes, operatorTypes in class OmniGraphOverride is assigned value by the method.
+        // Reset per-job static state first, so state left by a previous job (e.g. an early-return
+        // fallback branch like the VALUES BINARY/VARBINARY one at line 636-643 that skips cleanup)
+        // cannot leak into the current job.
+        OmniGraphOverride.clearTypeInfo();
         OmniGraphOverride.generateTypeInfo(chainInfos);
         JobType jobType = OmniGraphOverride.getJobType();
         if (jobType.equals(JobType.NULL) || jobType.equals(JobType.SQL_STREAM)) {
@@ -823,6 +827,15 @@ public class StreamingJobGraphGenerator {
             return;
         }
 
+        boolean upsertKafka = jobType.equals(JobType.SQL) && streamGraph.getStreamNodes().stream()
+                .anyMatch(node -> OmniGraphOverride.isUpsertKafkaDescription(node.getOperatorDescription()));
+        if (upsertKafka && (streamGraph.getCheckpointConfig().isCheckpointingEnabled()
+                || streamGraph.getSavepointRestoreSettings().restoreSavepoint())) {
+            LOG.warn("SQL upsert-kafka not supports checkpoint or savepoint.");
+            OmniGraphOverride.clearTypeInfo();
+            return;
+        }
+
         if (validateFallBackForCheckpoint(jobType)){
             return;
         }
@@ -833,7 +846,8 @@ public class StreamingJobGraphGenerator {
 
         checkSourceOperator(jobType);
 
-        boolean requiresJobFallback = false;
+        boolean requiresJobFallback = jobType.equals(JobType.SQL)
+                && OmniGraphOverride.isJobContainsValuesBinaryChain(chainInfos);
         boolean sourceSinkTaskFallbackEnabled =
                 streamGraph.getConfiguration().get(SOURCE_SINK_TASK_FALLBACK_ENABLED);
         LOG.info("Source/Sink task fallback enabled: {}", sourceSinkTaskFallbackEnabled);
@@ -854,6 +868,8 @@ public class StreamingJobGraphGenerator {
         }
 
         if (requiresJobFallback) {
+            LOG.info("Job {} falls back to stock Flink because vertex-level fallback is unavailable.",
+                    streamGraph.getJobName());
             // Freeze the final engine choice before deriving any input/partition format metadata.
             for (JobVertex vertex : jobVertices.values()) {
                 new StreamConfig(vertex.getConfiguration()).setUseOmniEnabled(false);
