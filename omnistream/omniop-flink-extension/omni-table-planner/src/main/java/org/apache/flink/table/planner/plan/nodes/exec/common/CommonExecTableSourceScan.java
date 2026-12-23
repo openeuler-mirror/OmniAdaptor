@@ -77,6 +77,7 @@ import org.apache.flink.table.planner.plan.nodes.exec.MultipleTransformationTran
 import org.apache.flink.table.planner.plan.nodes.exec.spec.DynamicTableSourceSpec;
 import org.apache.flink.table.planner.plan.nodes.exec.stream.StreamExecNode;
 import org.apache.flink.table.planner.plan.nodes.exec.util.DescriptionUtil;
+import org.apache.flink.table.planner.plan.nodes.exec.util.UpsertKafkaPlanUtils;
 import org.apache.flink.table.planner.plan.nodes.exec.utils.TransformationMetadata;
 import org.apache.flink.table.planner.plan.utils.ReflectionUtils;
 import org.apache.flink.table.planner.utils.ShortcutUtils;
@@ -92,6 +93,7 @@ import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -184,7 +186,7 @@ public abstract class CommonExecTableSourceScan extends ExecNodeBase<RowData>
                             .getTransformation();
             meta.fill(transformation);
             transformation.setOutputType(outputTypeInfo);
-            transformation.setDescription(getExtraDescription(transformation));
+            transformation.setDescription(getExtraDescription(transformation, tableSource));
             return transformation;
         } else if (provider instanceof TransformationScanProvider) {
             final Transformation<RowData> transformation =
@@ -249,7 +251,8 @@ public abstract class CommonExecTableSourceScan extends ExecNodeBase<RowData>
             InternalTypeInfo<RowData> outputTypeInfo,
             String operatorName);
 
-    private String getExtraDescription(Transformation<RowData> transformation) {
+    private String getExtraDescription(
+            Transformation<RowData> transformation, ScanTableSource tableSource) {
         if (!(transformation instanceof SourceTransformation)) {
             return transformation.getDescription();
         }
@@ -263,7 +266,7 @@ public abstract class CommonExecTableSourceScan extends ExecNodeBase<RowData>
 
         jsonMap.put("originDescription", transformation.getDescription());
 
-        setSourceInfo((SourceTransformation<?, ?, ?>) transformation, jsonMap, source);
+        setSourceInfo((SourceTransformation<?, ?, ?>) transformation, jsonMap, source, tableSource);
 
         List<String> outputNameList = new ArrayList<>();
         List<String> outputTypeList = new ArrayList<>();
@@ -296,10 +299,16 @@ public abstract class CommonExecTableSourceScan extends ExecNodeBase<RowData>
     }
 
     private void setSourceInfo(SourceTransformation<?, ?, ?> transformation,
-        Map<String, Object> jsonMap, Source source) {
+        Map<String, Object> jsonMap, Source source, ScanTableSource tableSource) {
         jsonMap.put("format", "kafka");
-        Object deserializationSchema = getDeserializationSchema(source);
+        Object deserializationSchema = getDeserializationSchema(source, jsonMap);
         String schemaName = deserializationSchema == null ? "" : deserializationSchema.getClass().getSimpleName();
+        if ("DebeziumJsonDeserializationSchema".equals(schemaName)
+                && !setDebeziumFormatInfo(tableSource, jsonMap)) {
+            // failed to extract the debezium-json format options, mark the source unsupported so
+            // that the vertex falls back to the Java runtime.
+            schemaName = "";
+        }
         jsonMap.put("deserializationSchema", schemaName);
         if ("JsonRowDataDeserializationSchema".equals(schemaName)) {
             boolean ignoreParseErrors = ReflectionUtils.retrievePrivateField(deserializationSchema, "ignoreParseErrors");
@@ -326,6 +335,59 @@ public abstract class CommonExecTableSourceScan extends ExecNodeBase<RowData>
         jsonMap.put("properties", properties);
         WatermarkStrategy<?> watermarkStrategy = transformation.getWatermarkStrategy();
         setWatermarkStrategy(watermarkStrategy, jsonMap);
+    }
+
+    /**
+     * Extracts the native debezium-json format options from the table source's value decoding
+     * format and writes them into the operator description consumed by the C++ runtime.
+     *
+     * @return true when all options were successfully extracted.
+     */
+    private boolean setDebeziumFormatInfo(ScanTableSource tableSource, Map<String, Object> jsonMap) {
+        Object format = null;
+        try {
+            format = unwrapDecodingFormat(
+                    ReflectionUtils.retrievePrivateField(tableSource, "valueDecodingFormat"));
+            if (format == null) {
+                LOG.warn("debezium-json valueDecodingFormat is absent on {}",
+                        tableSource.getClass().getName());
+                return false;
+            }
+            jsonMap.put("debeziumSchemaInclude",
+                    Boolean.TRUE.equals(readFormatOption(format, "schemaInclude")));
+            jsonMap.put("debeziumIgnoreParseErrors",
+                    Boolean.TRUE.equals(readFormatOption(format, "ignoreParseErrors")));
+            Object timestampFormat = readFormatOption(format, "timestampFormat");
+            jsonMap.put("debeziumTimestampFormat",
+                    timestampFormat == null ? "SQL" : String.valueOf(timestampFormat));
+            Object metadataKeys = readFormatOption(format, "metadataKeys");
+            jsonMap.put("debeziumMetadata",
+                    metadataKeys == null ? Collections.emptyList() : metadataKeys);
+            return true;
+        } catch (RuntimeException e) {
+            LOG.warn("Failed to extract debezium-json format options from {}: {}",
+                    format == null ? tableSource.getClass().getName() : format.getClass().getName(),
+                    e.toString(), e);
+            return false;
+        }
+    }
+
+    private static Object unwrapDecodingFormat(Object format) {
+        if (format instanceof Optional) {
+            format = ((Optional<?>) format).orElse(null);
+        }
+        return format != null && "DecodingFormatWrapper".equals(format.getClass().getSimpleName())
+                ? ReflectionUtils.retrievePrivateField(format, "innerDecodingFormat")
+                : format;
+    }
+
+    private static Object readFormatOption(Object format, String field) {
+        try {
+            return ReflectionUtils.retrievePrivateField(format, field);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException(
+                    "missing field '" + field + "' on " + format.getClass().getName(), e);
+        }
     }
 
     private void setWatermarkStrategy(WatermarkStrategy<?> watermarkStrategy, Map<String, Object> jsonMap) {
@@ -383,12 +445,12 @@ public abstract class CommonExecTableSourceScan extends ExecNodeBase<RowData>
                         && ((RexLiteral) right).getValue() instanceof BigDecimal) {
                     jsonMap.put("rowtimeFieldIndex", ((RexInputRef) left).getIndex());
                     long intervalValue = ((BigDecimal) ((RexLiteral) right).getValue()).longValue();
-                    if (intervalValue == 0) {
-                        jsonMap.put("watermarkStrategy", "ascending");
-                    } else {
-                        jsonMap.put("watermarkStrategy", "bounded");
-                        jsonMap.put("outOfOrdernessMillis", intervalValue);
-                    }
+                    // Generated SQL watermark = rowtime - interval, including
+                    // equality. DataStream's bounded generator subtracts one
+                    // extra millisecond and must retain its separate contract.
+                    jsonMap.put("watermarkStrategy", "bounded");
+                    jsonMap.put("outOfOrdernessMillis", intervalValue);
+                    jsonMap.put("watermarkInclusive", true);
                 } else {
                     LOG.warn("Unsupported watermark strategy: {}, watermarkExpr is not supported: {}",
                             watermarkGenerator.getClass().getName(), watermarkExpr);
@@ -401,7 +463,7 @@ public abstract class CommonExecTableSourceScan extends ExecNodeBase<RowData>
         }
     }
 
-    private Object getDeserializationSchema(Source source) {
+    private Object getDeserializationSchema(Source source, Map<String, Object> jsonMap) {
         if (!source.getClass().getSimpleName().equals("KafkaSource")) {
             return null;
         }
@@ -429,7 +491,17 @@ public abstract class CommonExecTableSourceScan extends ExecNodeBase<RowData>
         }
         Object keyDeserialization = ReflectionUtils.retrievePrivateField(
             kafkaDeserializationSchema, "keyDeserialization");
-        if (keyDeserialization != null) {
+        Object valueDeserialization = ReflectionUtils.retrievePrivateField(
+                kafkaDeserializationSchema, "valueDeserialization");
+        if (UpsertKafkaPlanUtils.isUpsertMode(kafkaDeserializationSchema)) {
+            jsonMap.put("upsertMode", true);
+            if (!UpsertKafkaPlanUtils.isSupportedJsonDecoder(keyDeserialization)
+                    || !UpsertKafkaPlanUtils.isSupportedJsonDecoder(valueDeserialization)) {
+                return null;
+            }
+            UpsertKafkaPlanUtils.populateSourceDescriptor(
+                    jsonMap, kafkaDeserializationSchema, keyDeserialization, valueDeserialization);
+        } else if (keyDeserialization != null) {
             return null;
         }
         return ReflectionUtils.retrievePrivateField(kafkaDeserializationSchema, "valueDeserialization");

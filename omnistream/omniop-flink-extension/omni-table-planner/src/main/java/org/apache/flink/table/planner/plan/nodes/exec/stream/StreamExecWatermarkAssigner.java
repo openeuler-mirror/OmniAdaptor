@@ -37,11 +37,12 @@ import static org.apache.flink.util.Preconditions.checkArgument;
 import static org.apache.flink.util.Preconditions.checkNotNull;
 
 import org.apache.calcite.rex.RexCall;
+import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.flink.FlinkVersion;
 import org.apache.flink.api.dag.Transformation;
-import org.apache.flink.calcite.shaded.com.google.common.collect.ImmutableList;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonCreator;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonProperty;
@@ -118,10 +119,10 @@ public class StreamExecWatermarkAssigner extends ExecNodeBase<RowData>
                 description);
     }
 
-    private String getExtraDescription(String oldDescription, long idleTimeout, Transformation<RowData> inputTransform) {
+    String getExtraDescription(String oldDescription, long idleTimeout, RowType inputType) {
         ObjectMapper objectMapper = JacksonMapperFactory.createObjectMapper();
         List<String> inputTypeList = new ArrayList<>();
-        List<RowType.RowField> inputFields = ((InternalTypeInfo) inputTransform.getOutputType()).toRowType().getFields();
+        List<RowType.RowField> inputFields = inputType.getFields();
 
         HashMap<Integer, Integer> accessIndexMap = new HashMap<>();
         HashMap<Integer, Integer> fieldCountMap = new HashMap<>();
@@ -179,12 +180,16 @@ public class StreamExecWatermarkAssigner extends ExecNodeBase<RowData>
         jsonMap.put("config", exprMap);
         jsonMap.put("rowtimeFieldIndex", accessIndexMap.getOrDefault(rowtimeFieldIndex, rowtimeFieldIndex));
 
-        ImmutableList<RexNode> operands = ((RexCall) watermarkExpr).operands;
-        for (RexNode operand : operands) {
-            String name = operand.getType().getSqlTypeName().getName();
-            if (name.equals("INTERVAL_SECOND")){
-                jsonMap.put("intervalSecond",((RexLiteral) operand).getValue());
-                break;
+        if (watermarkExpr instanceof RexInputRef
+                && ((RexInputRef) watermarkExpr).getIndex() == rowtimeFieldIndex) {
+            jsonMap.put("intervalSecond", 0L);
+        } else if (watermarkExpr instanceof RexCall) {
+            for (RexNode operand : ((RexCall) watermarkExpr).getOperands()) {
+                if (operand instanceof RexLiteral
+                        && SqlTypeName.DAY_INTERVAL_TYPES.contains(operand.getType().getSqlTypeName())) {
+                    jsonMap.put("intervalSecond", ((RexLiteral) operand).getValueAs(Long.class));
+                    break;
+                }
             }
         }
 
@@ -242,7 +247,8 @@ public class StreamExecWatermarkAssigner extends ExecNodeBase<RowData>
                 operatorFactory,
                 InternalTypeInfo.of(getOutputType()),
                 inputTransform.getParallelism());
-        ret.setDescription(getExtraDescription(ret.getDescription(), idleTimeout, inputTransform));
+        ret.setDescription(getExtraDescription(
+                ret.getDescription(), idleTimeout, ((InternalTypeInfo<?>) inputTransform.getOutputType()).toRowType()));
         return ret;
     }
 }

@@ -609,18 +609,14 @@ public class StateAssignmentOperationTest {
                 () -> invokeCheckParallelismPreconditions(operatorState, executionJobVertex));
     }
 
-    /**
-     * checkParallelismPreconditions 在 useOmni=true 且 taskType=1 且并行度不匹配时应抛出 IllegalStateException。
-     */
+    /** Flink permits a new parallelism within the restored max parallelism. */
     @Test
-    void testCheckParallelismPreconditionsOmniTaskType1ParallelismMismatch() throws Exception {
+    void testCheckParallelismPreconditionsOmniTaskRescaleWithinMaxParallelism() throws Exception {
         OperatorState operatorState = new OperatorState(OPERATOR_ID, 2, 128);
         ExecutionJobVertex executionJobVertex =
                 createMockExecutionJobVertex(4, 128, true, 1, false);
 
-        assertThrows(
-                IllegalStateException.class,
-                () -> invokeCheckParallelismPreconditions(operatorState, executionJobVertex));
+        assertDoesNotThrow(() -> invokeCheckParallelismPreconditions(operatorState, executionJobVertex));
     }
 
     /**

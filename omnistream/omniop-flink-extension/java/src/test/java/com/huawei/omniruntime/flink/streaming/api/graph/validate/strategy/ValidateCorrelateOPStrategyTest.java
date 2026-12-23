@@ -28,7 +28,7 @@ class ValidateCorrelateOPStrategyTest {
     private Map<String, Object> description(String function, String joinType) {
         Map<String, Object> description = new HashMap<>();
         description.put("functionName", function);
-        description.put("functionClass", "example.JsonSplit");
+        description.put("functionClass", "org.example.sql.JsonSplit");
         description.put("joinType", joinType);
         description.put("inputTypes", Arrays.asList("BIGINT NOT NULL", "VARCHAR(255)"));
         description.put("outputTypes", Arrays.asList("BIGINT NOT NULL", "VARCHAR(255)", "VARCHAR"));
@@ -52,6 +52,9 @@ class ValidateCorrelateOPStrategyTest {
 
     @Test
     void fallsBackForMissingMetadataAndUnsupportedTypes() {
+        Map<String, Object> wrongClass = description("jsontest", "InnerJoin");
+        wrongClass.put("functionClass", "example.JsonSplit");
+        assertFalse(strategy.executeValidateOperator(wrongClass));
         for (String field : Arrays.asList("functionName", "functionClass", "joinType", "inputTypes", "outputTypes")) {
             Map<String, Object> description = description("jsontest", "InnerJoin");
             description.remove(field);

@@ -17,10 +17,12 @@ import org.apache.flink.table.types.logical.BooleanType;
 import org.apache.flink.table.types.logical.CharType;
 import org.apache.flink.table.types.logical.DecimalType;
 import org.apache.flink.table.types.logical.DoubleType;
+import org.apache.flink.table.types.logical.FloatType;
 import org.apache.flink.table.types.logical.IntType;
 import org.apache.flink.table.types.logical.LocalZonedTimestampType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.TimestampKind;
+import org.apache.flink.table.types.logical.TimeType;
 import org.apache.flink.table.types.logical.TimestampType;
 import org.apache.flink.table.types.logical.VarCharType;
 import org.json.JSONObject;
@@ -63,6 +65,8 @@ public class LogicalTypeDescriptor {
     public static final String CHAR = "CHAR";
 
     public static final String DOUBLE = "DOUBLE";
+
+    public static final String FLOAT = "FLOAT";
 
     // the type format should be
     //  { type : "typename",
@@ -166,39 +170,47 @@ public class LogicalTypeDescriptor {
         return createBasicTypeObject(DOUBLE, doubleType.isNullable());
     }
 
+    public static JSONObject createJSONDescriptorFloatType(FloatType floatType) {
+        return createBasicTypeObject(FLOAT, floatType.isNullable());
+    }
+
     /**
      * 生成 csvSpec.fields[] 用的类型描述，native 侧按同样的 logicalType 名解析；
      * 不支持的类型返回 null。
      */
     public static JSONObject createCsvFieldDescriptor(LogicalType type) {
-        if (type instanceof BigIntType) {
-            return createJSONDescriptorBigIntType((BigIntType) type);
+        switch (type.getTypeRoot()) {
+            case BIGINT:
+                return createJSONDescriptorBigIntType((BigIntType) type);
+            case INTEGER:
+                return createJSONDescriptorIntType((IntType) type);
+            case BOOLEAN:
+                return createJSONDescriptorBooleanType((BooleanType) type);
+            case DOUBLE:
+                return createJSONDescriptorDoubleType((DoubleType) type);
+            case FLOAT:
+                return createJSONDescriptorFloatType((FloatType) type);
+            case VARCHAR:
+                return createJSONDescriptorVarCharType((VarCharType) type);
+            case CHAR:
+                return createJSONDescriptorCharType((CharType) type);
+            case DATE:
+            case BINARY:
+            case VARBINARY:
+                return createBasicTypeObject(type.getTypeRoot().name(), type.isNullable());
+            case TIME_WITHOUT_TIME_ZONE:
+                JSONObject time = createBasicTypeObject("TIME", type.isNullable());
+                time.put("precision", ((TimeType) type).getPrecision());
+                return time;
+            case TIMESTAMP_WITHOUT_TIME_ZONE:
+                return createJSONDescriptorTimestampType((TimestampType) type);
+            case TIMESTAMP_WITH_LOCAL_TIME_ZONE:
+                return createJSONDescriptorTimestampLtzType((LocalZonedTimestampType) type);
+            case DECIMAL:
+                return createJSONDescriptorDecimalType((DecimalType) type);
+            default:
+                return null;
         }
-        if (type instanceof VarCharType) {
-            return createJSONDescriptorVarCharType((VarCharType) type);
-        }
-        if (type instanceof CharType) {
-            return createJSONDescriptorCharType((CharType) type);
-        }
-        if (type instanceof TimestampType) {
-            return createJSONDescriptorTimestampType((TimestampType) type);
-        }
-        if (type instanceof LocalZonedTimestampType) {
-            return createJSONDescriptorTimestampLtzType((LocalZonedTimestampType) type);
-        }
-        if (type instanceof DecimalType) {
-            return createJSONDescriptorDecimalType((DecimalType) type);
-        }
-        if (type instanceof BooleanType) {
-            return createJSONDescriptorBooleanType((BooleanType) type);
-        }
-        if (type instanceof IntType) {
-            return createJSONDescriptorIntType((IntType) type);
-        }
-        if (type instanceof DoubleType) {
-            return createJSONDescriptorDoubleType((DoubleType) type);
-        }
-        return null;
     }
 }
 

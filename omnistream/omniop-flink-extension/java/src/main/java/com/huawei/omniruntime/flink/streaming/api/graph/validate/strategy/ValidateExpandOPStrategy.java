@@ -33,12 +33,13 @@ public class ValidateExpandOPStrategy extends AbstractValidateOperatorStrategy {
             if (CollectionUtil.isNullOrEmpty(projectsJson)) {
                 return false;
             } else {
-                boolean result = false;
                 AbstractValidateOperatorStrategy strategy = ValidateOperatorStrategyFactory.getStrategy("Calc");
                 for (Map projects : projectsJson) {
-                    result = strategy.executeValidateOperator(projects);
+                    if (!strategy.executeValidateOperator(projects)) {
+                        return false;
+                    }
                 }
-                return result;
+                return true;
             }
         } else {
             LOG.info("Missing projects field.");

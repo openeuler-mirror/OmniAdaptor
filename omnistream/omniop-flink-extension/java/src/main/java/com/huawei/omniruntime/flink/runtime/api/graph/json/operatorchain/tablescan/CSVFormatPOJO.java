@@ -32,6 +32,7 @@ public class CSVFormatPOJO {
     private String delimiter; // only support default comma
     private String filePath; // local file path
     private String nullValue;
+    private boolean ignoreParseErrors;
     private List<TypeDescriptionPOJO> fields; // csv field type
     private int[] selectFields;
     private int[] csvSelectFieldToProjectFieldMapping;
@@ -78,6 +79,14 @@ public class CSVFormatPOJO {
 
     public void setFilePath(String filePath) {
         this.filePath = filePath;
+    }
+
+    public boolean isIgnoreParseErrors() {
+        return ignoreParseErrors;
+    }
+
+    public void setIgnoreParseErrors(boolean ignoreParseErrors) {
+        this.ignoreParseErrors = ignoreParseErrors;
     }
 
     public String getNullValue() {

@@ -24,14 +24,22 @@ import org.apache.flink.streaming.api.graph.StreamGraph;
 import org.apache.flink.streaming.api.graph.StreamNode;
 import org.apache.flink.streaming.api.graph.StreamingJobGraphGenerator;
 import org.apache.flink.streaming.api.operators.AbstractStreamOperator;
+import org.apache.flink.streaming.api.operators.SimpleOperatorFactory;
 import org.apache.flink.streaming.api.operators.StreamOperator;
+import org.apache.flink.streaming.api.operators.StreamOperatorFactory;
 import org.apache.flink.streaming.runtime.tasks.SourceStreamTask;
+import org.apache.flink.table.data.RowData;
+import org.apache.flink.table.runtime.operators.bundle.KeyedMapBundleOperator;
+import org.apache.flink.table.runtime.operators.bundle.MapBundleFunction;
+import org.apache.flink.table.runtime.operators.bundle.trigger.CountBundleTrigger;
+import org.apache.flink.util.Collector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -317,6 +325,56 @@ public class OmniGraphOverrideTest {
         vertexConfig.getConfiguration().setString("state.backend","rocksdb");
         validateVertexForOmniTask(jobVertexEntry, chainInfos,null,null,JobType.SQL);
         assertFalse(vertexConfig.isUseOmniEnabled());
+    }
+
+    @Test
+    public void testValidateOperatorForMiniBatchBundleOperatorFallsBack() throws Exception {
+        // table.exec.mini-batch.enabled=true 时, stock Flink 将聚合等算子包成
+        // KeyedMapBundleOperator 由 mini-batch trigger 攒批后 emit changelog 更新对;
+        // native 算子没有 mini-batch 语义(批边界等于 source 发批), 下推会改变 changelog
+        // 节奏导致与 stock 结果不一致(CI 用例 Flink_Native_String_274/302/304), 必须回退。
+        KeyedMapBundleOperator<RowData, RowData, RowData, RowData> bundleOperator =
+                new KeyedMapBundleOperator<>(
+                        new MapBundleFunction<RowData, RowData, RowData, RowData>() {
+                            @Override
+                            public RowData addInput(RowData value, RowData input) {
+                                return input;
+                            }
+
+                            @Override
+                            public void finishBundle(Map<RowData, RowData> buffer, Collector<RowData> out) {
+                            }
+                        },
+                        new CountBundleTrigger<RowData>(10));
+        Method validate =
+                OmniGraphOverride.class.getDeclaredMethod(
+                        "validateOperatorByNameForOmniTask",
+                        String.class,
+                        String.class,
+                        StreamOperatorFactory.class);
+        validate.setAccessible(true);
+
+        // mini-batch 聚合算子: 回退 stock, 不下推。
+        assertFalse(
+                (Boolean)
+                        validate.invoke(
+                                null,
+                                AGG_OPERATOR_NAME,
+                                AGG_OPERATOR_DESC,
+                                SimpleOperatorFactory.of(bundleOperator)));
+
+        // mini-batch 关闭时的普通算子封装(KeyedProcessOperator 等): 不受影响, 仍可下推。
+        StreamOperator<RowData> plainOperator =
+                new AbstractStreamOperator<RowData>() {
+                    private static final long serialVersionUID = 1L;
+                };
+        assertTrue(
+                (Boolean)
+                        validate.invoke(
+                                null,
+                                AGG_OPERATOR_NAME,
+                                AGG_OPERATOR_DESC,
+                                SimpleOperatorFactory.of(plainOperator)));
     }
 
     private Map.Entry<Integer, JobVertex> getJobVertexEntry(Integer key) {

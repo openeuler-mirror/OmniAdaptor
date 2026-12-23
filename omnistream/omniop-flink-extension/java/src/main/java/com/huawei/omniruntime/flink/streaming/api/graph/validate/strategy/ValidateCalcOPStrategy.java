@@ -17,13 +17,28 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
     private static final Logger LOG = LoggerFactory.getLogger(ValidateCalcOPStrategy.class);
+    private static final String DATETIME_PLUS_DAY_TIME = "datetime_plus_day_time";
+    private static final String DATETIME_MINUS_DAY_TIME = "datetime_minus_day_time";
+
+    // Calc 算子在 AbstractValidateOperatorStrategy 共享白名单之外额外接受的类型。
+    // 注意：TIME 未加入——OmniOperator 的比较运算(codegen 类型分发与向量化签名)都无 TIME 支持，
+    // 放进白名单会让 TIME 比较链下推 native 后崩溃或算错，必须回退 vanilla。
+    private static final Set<String> CALC_EXTRA_SUPPORT_DATA_TYPE = new HashSet<>(Arrays.asList(
+            "DOUBLE",
+            "DATE",
+            "CHAR",
+            "MAP",
+            "BINARY",
+            "VARBINARY"));
 
     private static final Set<String> SUPPORT_BINARYOP_NAME = new HashSet<>(Arrays.asList(
             "OR",
@@ -31,6 +46,7 @@ public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
             "ADD",
             "SUBTRACT",
             "MULTIPLY",
+            "TRY_MULTIPLY",
             "DIVIDE",
             "MODULUS",
             "GREATER_THAN",
@@ -41,25 +57,74 @@ public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
             "NOT_EQUAL",
             "DATE_FORMAT",
             "count_char"));
-    private static final Set<String> SUPPORT_UNARYOP_NAME = new HashSet<>(Arrays.asList("CAST", "NEGATION", "NOT"));
+    private static final Set<String> SUPPORT_UNARYOP_NAME = new HashSet<>(Arrays.asList("CAST", "NEGATION", "NOT", "POSITIVE"));
+
+     /**
+     * Calc-only type validation: shared whitelist plus CALC_EXTRA_SUPPORT_DATA_TYPE.
+     */
+    @Override
+    public boolean validateDataTypes(List<List<String>> dataTypesList) {
+        return dataTypesList.stream()
+                .flatMap(List::stream)
+                .allMatch(type -> {
+                    type = stripNotNull(type);
+
+                    if (type.matches("^VARCHAR\\([^)]*\\)$")) {
+                        type = "VARCHAR";
+                        LOG.info("converted to VARCHAR");
+                    }
+
+                    if (type.matches("^CHAR\\([^)]*\\)$")) {
+                        type = "CHAR";
+                        LOG.info("converted to CHAR");
+                    }
+
+                    if (type.matches("^BINARY\\([^)]*\\)$")) {
+                        type = "BINARY";
+                        LOG.info("converted to BINARY");
+                    }
+
+                    if (type.matches("^VARBINARY\\([^)]*\\)$")) {
+                        type = "VARBINARY";
+                        LOG.info("converted to VARBINARY");
+                    }
+
+                    if (type.matches("^DECIMAL64\\([^)]*\\)$")) {
+                        type = "DECIMAL64";
+                        LOG.info("converted to DECIMAL64");
+                    }
+
+                    if (type.matches("^DECIMAL128\\([^)]*\\)$")) {
+                        type = "DECIMAL128";
+                        LOG.info("converted to DECIMAL128");
+                    }
+                    if (!SUPPORT_DATA_TYPE.contains(type) && !CALC_EXTRA_SUPPORT_DATA_TYPE.contains(type)) {
+                        LOG.info("The data type {} is not supported.", type);
+                        return false;
+                    }
+                    return true;
+                });
+    }
 
     @SuppressWarnings("unchecked")
     @Override
     public boolean executeValidateOperator(Map<String, Object> operatorInfoMap) {
         // check input/output fields.
         int inputSize = 0;
+        List<String> inputTypes;
         if (operatorInfoMap.containsKey("inputTypes")) {
-            List<String> inputTypes = (List<String>) operatorInfoMap.get("inputTypes");
-            inputSize = inputTypes.size();
-            if (CollectionUtil.isNullOrEmpty(inputTypes)) {
+            inputTypes = (List<String>) operatorInfoMap.get("inputTypes");
+            if (inputTypes == null) {
                 return false;
             }
+            inputSize = inputTypes.size();
         } else {
             LOG.info("Missing inputTypes field.");
             return false;
         }
+        List<String> outputTypes;
         if (operatorInfoMap.containsKey("outputTypes")) {
-            List<String> outputTypes = (List<String>) operatorInfoMap.get("outputTypes");
+            outputTypes = (List<String>) operatorInfoMap.get("outputTypes");
             if (CollectionUtil.isNullOrEmpty(outputTypes)) {
                 return false;
             }
@@ -79,8 +144,13 @@ public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
             return false;
         }
 
+        // Projection pushdown can remove all source columns for a constant SELECT.
+        if (inputSize == 0 && (operatorInfoMap.get("condition") != null
+                || !indicesList.stream().allMatch(expr -> "LITERAL".equals(expr.get("exprType"))))) {
+            return false;
+        }
         for (Map<String, Object> indexmap : indicesList) {
-            if (!validateCalcExpr(indexmap, inputSize)) {
+            if (!validateCalcProjectionExpr(indexmap, inputSize)) {
                 return false;
             }
         }
@@ -93,7 +163,19 @@ public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
             }
         }
         // check dataTypes
-        return validateDataTypes(getDataTypes(operatorInfoMap, "inputTypes", "outputTypes"));
+        return validateDataTypes(Collections.singletonList(inputTypes))
+                && validateCalcOutputDataTypes(outputTypes);
+    }
+
+    private static boolean isIntervalOutputType(String type) {
+        return type != null && type.matches("^INTERVAL(?: |_).*$");
+    }
+
+    private boolean validateCalcOutputDataTypes(List<String> outputTypes) {
+        List<String> nonIntervalOutputTypes = outputTypes.stream()
+                .filter(type -> !isIntervalOutputType(type))
+                .collect(Collectors.toList());
+        return validateDataTypes(Collections.singletonList(nonIntervalOutputTypes));
     }
 
 
@@ -112,6 +194,97 @@ public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
         return true;
     }
 
+    private static boolean hasType(Object expression, Object typeId) {
+        if (!(expression instanceof Map)) {
+            return false;
+        }
+        Map<?, ?> expressionMap = (Map<?, ?>) expression;
+        return typeId.equals(expressionMap.get("dataType")) || typeId.equals(expressionMap.get("returnType"));
+    }
+
+    private static boolean isIntervalTypeId(Object typeId) {
+        return RexTypeToIdMap.get("INTERVAL_MONTH").equals(typeId)
+                || RexTypeToIdMap.get("INTERVAL_DAY").equals(typeId);
+    }
+
+    private static boolean isIntervalTypedExpression(Map<String, Object> exprMap) {
+        return isIntervalTypeId(exprMap.get("dataType"))
+                || isIntervalTypeId(exprMap.get("returnType"));
+    }
+
+    private static boolean isIntervalLiteral(Object expression, Object typeId) {
+        if (!(expression instanceof Map)) {
+            return false;
+        }
+        Map<?, ?> literal = (Map<?, ?>) expression;
+        return "LITERAL".equals(literal.get("exprType")) && isIntervalTypeId(typeId) && typeId.equals(literal.get("dataType"))
+                && (Boolean.TRUE.equals(literal.get("isNull"))
+                    || (Boolean.FALSE.equals(literal.get("isNull")) && literal.get("value") instanceof Number));
+    }
+
+    private static boolean validateIntervalCase(Map<String, Object> exprMap, int inputSize) {
+        Object type = exprMap.get("returnType");
+        if (!isIntervalTypeId(type) || !(exprMap.get("numOfCases") instanceof Integer)
+                || !isIntervalLiteral(exprMap.get("else"), type)) {
+            return false;
+        }
+        int count = (Integer) exprMap.get("numOfCases");
+        for (int i = 1; i <= count; i++) {
+            Object branch = exprMap.get("Case" + i);
+            if (!(branch instanceof Map)) {
+                return false;
+            }
+            Map<?, ?> clause = (Map<?, ?>) branch;
+            Object condition = clause.get("when");
+            if (!"WHEN".equals(clause.get("exprType")) || !type.equals(clause.get("returnType"))
+                    || !isIntervalLiteral(clause.get("result"), type) || !(condition instanceof Map)
+                    || !validateCalcExpr((Map<String, Object>) condition, inputSize)) {
+                return false;
+            }
+        }
+        return count > 0;
+    }
+
+    private static boolean validateCalcProjectionExpr(Map<String, Object> exprMap, int inputSize) {
+        if (isIntervalTypedExpression(exprMap)) {
+            if ("SWITCH_GENERAL".equals(exprMap.get("exprType"))) {
+                return validateIntervalCase(exprMap, inputSize);
+            }
+            return isIntervalLiteral(exprMap, exprMap.get("dataType"));
+        }
+        return validateCalcExpr(exprMap, inputSize);
+    }
+
+    private static boolean validateTimestampDayTimeFunction(Map<String, Object> exprMap) {
+        Object argumentsObject = exprMap.get("arguments");
+        if (!(argumentsObject instanceof List)) {
+            return false;
+        }
+        List<?> arguments = (List<?>) argumentsObject;
+        if (arguments.size() != 2) {
+            return false;
+        }
+        Object longId = RexTypeToIdMap.get("BIGINT");
+        Object dateId = RexTypeToIdMap.get("INTEGER"); // DATE is encoded as epoch days.
+        Object result = exprMap.get("returnType");
+        boolean timestamp = hasType(arguments.get(0), longId) && longId.equals(result);
+        boolean datePlus = DATETIME_PLUS_DAY_TIME.equals(exprMap.get("function_name"))
+                && hasType(arguments.get(0), dateId) && (dateId.equals(result) || longId.equals(result));
+        if (!timestamp && !datePlus) {
+            return false;
+        }
+        if (!(arguments.get(1) instanceof Map)) {
+            return false;
+        }
+        Map<?, ?> intervalLiteral = (Map<?, ?>) arguments.get(1);
+        // value is an int-range interval-millis literal deserialized from JSON via
+        // Jackson Map<String,Object>, which yields Integer not Long; accept any Number.
+        return "LITERAL".equals(intervalLiteral.get("exprType"))
+                && Boolean.FALSE.equals(intervalLiteral.get("isNull"))
+                && RexTypeToIdMap.get("BIGINT").equals(intervalLiteral.get("dataType"))
+                && intervalLiteral.get("value") instanceof Number;
+    }
+
     /**
      * validateCalcExpr
      *
@@ -122,6 +295,10 @@ public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
     public static boolean validateCalcExpr(Map<String, Object> exprMap, int inputSize) {
         if (!exprMap.containsKey("exprType")) {
             return false; // If any map doesn't contain "expr", return false
+        }
+        if (isIntervalTypedExpression(exprMap)) {
+            LOG.info("INTERVAL is supported only as a top-level Calc literal projection.");
+            return false;
         }
         String exprType = (String) exprMap.get("exprType");
         switch (exprType) {
@@ -282,7 +459,18 @@ public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
                 }
 
                 // Validate json_split function signature: 1 STRING argument, STRING return type
-                String functionName = (String) exprMap.get("function_name");
+                Object functionNameObj = exprMap.get("function_name");
+                if (!(functionNameObj instanceof String)) {
+                    LOG.info("ERROR: function_name is not a string");
+                    return false;
+                }
+                String functionName = (String) functionNameObj;
+                if ((DATETIME_PLUS_DAY_TIME.equals(functionName)
+                                || DATETIME_MINUS_DAY_TIME.equals(functionName))
+                        && !validateTimestampDayTimeFunction(exprMap)) {
+                    LOG.info("Invalid {} internal function signature.", functionName);
+                    return false;
+                }
                 if ("json_split".equals(functionName)) {
                     Object argumentsObj = exprMap.get("arguments");
                     if (!(argumentsObj instanceof List)) {
@@ -348,12 +536,40 @@ public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
                     }
                 }
 
+                if ("current_watermark".equalsIgnoreCase(functionName)) {
+                    if (!"current_watermark".equals(functionName)) {
+                        LOG.info("ERROR: current_watermark function name must use the native lowercase spelling");
+                        return false;
+                    }
+                    Object argumentsObj = exprMap.get("arguments");
+                    if (!(argumentsObj instanceof List) || !((List<?>) argumentsObj).isEmpty()) {
+                        LOG.info("ERROR: current_watermark expects an empty arguments list");
+                        return false;
+                    }
+                    if (!Integer.valueOf(2).equals(exprMap.get("returnType"))) {
+                        LOG.info("ERROR: current_watermark expects LONG return type, but got {}",
+                                exprMap.get("returnType"));
+                        return false;
+                    }
+                }
+
                 if ("date_add_days".equals(functionName)) {
                     Object returnTypeVal = exprMap.get("returnType");
                     if (returnTypeVal instanceof Integer) {
                         int retType = (Integer) returnTypeVal;
                         if (retType != 2) {
                             LOG.info("ERROR: date_add_days expects LONG return type, but got typeId {}", retType);
+                            return false;
+                        }
+                    }
+                }
+
+                if ("timestampadd".equals(functionName)) {
+                    Object returnTypeVal = exprMap.get("returnType");
+                    if (returnTypeVal instanceof Integer) {
+                        int retType = (Integer) returnTypeVal;
+                        if (retType != 20) {
+                            LOG.info("ERROR: timestampadd expects TIMESTAMP return type (20), but got typeId {}", retType);
                             return false;
                         }
                     }
@@ -420,10 +636,20 @@ public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
                     return false;
                 }
                 return true;
+            case "IS_NOT_NULL":
             case "IS_NULL":
                 return validateReturnTypeAndArguments(exprMap, inputSize);
-            case "IS_NOT_NULL":
-                return validateReturnTypeAndArguments(exprMap, inputSize);
+            case "SIMILAR_TO":
+                Object similarValue = exprMap.get("value");
+                Object similarPattern = exprMap.get("pattern");
+                if (!exprMap.containsKey("returnType")
+                        || !(similarValue instanceof Map)
+                        || !(similarPattern instanceof Map)) {
+                    LOG.info("SIMILAR_TO's value or pattern is not a map");
+                    return false;
+                }
+                return validateCalcExpr((Map<String, Object>) similarValue, inputSize)
+                        && validateCalcExpr((Map<String, Object>) similarPattern, inputSize);
             case "MULTIPLE_AND_OR":
                 if (!exprMap.containsKey("returnType") || !exprMap.containsKey("conditions")) {
                     return false;

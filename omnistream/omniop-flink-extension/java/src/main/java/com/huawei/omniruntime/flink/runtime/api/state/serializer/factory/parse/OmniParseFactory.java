@@ -275,7 +275,7 @@ public abstract class OmniParseFactory {
             return jsonInfo;
         } else if (OmniSerializerType.POJO.equals(serializerType)) {
             PojoSerializer<?> pojoSerializer = (PojoSerializer<?>) typeSerializer;
-            Class<?> clazz = ReflectionUtils.retrievePrivateField(pojoSerializer, TYPE_SERIALIZER_PRIVATE_KEY_CLAZZ);
+            Class<?> pojoClazz = ReflectionUtils.retrievePrivateField(pojoSerializer, TYPE_SERIALIZER_PRIVATE_KEY_CLAZZ);
             Field[] fields = ReflectionUtils.retrievePrivateField(pojoSerializer, TYPE_SERIALIZER_PRIVATE_KEY_FIELDS);
             TypeSerializer<?>[] fieldSerializers = ReflectionUtils.retrievePrivateField(pojoSerializer, TYPE_SERIALIZER_PRIVATE_KEY_FIELD_SERIALIZERS);
             List<String> fieldInfoList = new ArrayList<>();
@@ -296,10 +296,10 @@ public abstract class OmniParseFactory {
                     fieldSerializerInfoList.add(fieldSerializerJsonInfo);
                 }
             }
-            jsonInfo.setClazz(null == clazz ? SC.EMPTY : clazz.getName());
+            jsonInfo.setClazz(null == pojoClazz ? SC.EMPTY : pojoClazz.getName());
             jsonInfo.setFields(fieldInfoList);
             jsonInfo.setFieldSerializers(fieldSerializerInfoList);
-            jsonInfo.setSerializerAttributes(OmniSerializerAttributesInfo.ofPojo(null == clazz ? SC.EMPTY : clazz.getName()));
+            jsonInfo.setSerializerAttributes(OmniSerializerAttributesInfo.ofPojo(jsonInfo.getClazz()));
             return jsonInfo;
         } else if (OmniSerializerType.TUPLE.equals(serializerType)) {
             TupleSerializer<?> tupleSerializer = (TupleSerializer<?>) typeSerializer;
@@ -385,6 +385,9 @@ public abstract class OmniParseFactory {
                 LOG.error("method : buildJsonInfoBy -> build external exception", e);
                 throw new GeneralRuntimeException(e);
             }
+        } else if (OmniSerializerType.TIME_WINDOW.equals(serializerType)) {
+            jsonInfo.setSerializerAttributes(OmniSerializerAttributesInfo.ofClazz(serializerInstanceName));
+            return jsonInfo;
         } else {
             LOG.warn("method : buildJsonInfoBy -> unsupported serializerType : {}, typeSerializer : {}", serializerType.name(), typeSerializer.getClass().getName());
         }

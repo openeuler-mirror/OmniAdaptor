@@ -32,6 +32,7 @@ public class KafkaFormatPojo {
     private String watermarkStrategy;
 
     private long outOfOrdernessMillis;
+    private boolean watermarkInclusive;
 
     private long idleTimeout;
 
@@ -48,6 +49,16 @@ public class KafkaFormatPojo {
     private List<String> outputNames;
 
     private List<String> outputTypes;
+
+    private boolean upsertMode;
+
+    private List<Integer> keyProjection;
+
+    private List<Integer> valueProjection;
+
+    private List<String> keyFieldNames;
+
+    private List<String> valueFieldNames;
 
     public boolean isBatch() {
         return batch;
@@ -91,6 +102,14 @@ public class KafkaFormatPojo {
 
     public long getOutOfOrdernessMillis() {
         return outOfOrdernessMillis;
+    }
+
+    public boolean isWatermarkInclusive() {
+        return watermarkInclusive;
+    }
+
+    public void setWatermarkInclusive(boolean watermarkInclusive) {
+        this.watermarkInclusive = watermarkInclusive;
     }
 
     public void setOutOfOrdernessMillis(long outOfOrdernessMillis) {
@@ -159,5 +178,45 @@ public class KafkaFormatPojo {
 
     public void setOutputTypes(List<String> outputTypes) {
         this.outputTypes = outputTypes;
+    }
+
+    public boolean getUpsertMode() {
+        return upsertMode;
+    }
+
+    public void setUpsertMode(boolean upsertMode) {
+        this.upsertMode = upsertMode;
+    }
+
+    public List<Integer> getKeyProjection() {
+        return keyProjection;
+    }
+
+    public void setKeyProjection(List<Integer> keyProjection) {
+        this.keyProjection = keyProjection;
+    }
+
+    public List<Integer> getValueProjection() {
+        return valueProjection;
+    }
+
+    public void setValueProjection(List<Integer> valueProjection) {
+        this.valueProjection = valueProjection;
+    }
+
+    public List<String> getKeyFieldNames() {
+        return keyFieldNames;
+    }
+
+    public void setKeyFieldNames(List<String> keyFieldNames) {
+        this.keyFieldNames = keyFieldNames;
+    }
+
+    public List<String> getValueFieldNames() {
+        return valueFieldNames;
+    }
+
+    public void setValueFieldNames(List<String> valueFieldNames) {
+        this.valueFieldNames = valueFieldNames;
     }
 }

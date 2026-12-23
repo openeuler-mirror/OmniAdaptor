@@ -142,6 +142,7 @@ public class TaskFallbackValidationTest {
                         new RowDataSerializer(new LocalZonedTimestampType(precision))
                 });
 
+                nativeSink.setBoolean(null, true);
                 sinkCheck.invoke(null, sink);
 
                 assertEquals(precision == 3, nativeSink.getBoolean(null), "LTZ(" + precision + ")");
@@ -247,7 +248,8 @@ public class TaskFallbackValidationTest {
 
     private static void connect(StreamNode from, StreamNode to) {
         StreamEdge edge = mock(StreamEdge.class);
-        when(edge.getTargetId()).thenReturn(to.getId());
+        int targetId = to.getId();
+        when(edge.getTargetId()).thenReturn(targetId);
         when(from.getOutEdges()).thenReturn(Collections.singletonList(edge));
         when(to.getInEdges()).thenReturn(Collections.singletonList(edge));
     }

@@ -13,6 +13,8 @@
 package com.huawei.omniruntime.flink.runtime.api.graph.json;
 
 import org.apache.flink.core.fs.Path;
+import org.apache.flink.runtime.state.IncrementalRemoteKeyedStateHandle;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonAutoDetect;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonTypeInfo;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.PropertyAccessor;
@@ -47,6 +49,11 @@ public class JsonHelper {
     private static final Logger LOG = LoggerFactory.getLogger(JsonHelper.class);
     private static final ObjectMapper objectMapper = new ObjectMapper();
 
+    // Flink excludes this transient coordinator registry from checkpoint handles.
+    // Reflective JSON transport must preserve that boundary as well.
+    @JsonIgnoreProperties("sharedStateRegistry")
+    private abstract static class IncrementalHandleMixin {}
+
     static {
         // Configure ObjectMapper (optional, but good practice)
         objectMapper.enable(SerializationFeature.INDENT_OUTPUT); // Pretty printing
@@ -76,6 +83,7 @@ public class JsonHelper {
     public static <T> String toJsonWithAllFields(T o) {
         try {
             ObjectMapper objectMapper = new ObjectMapper();
+            objectMapper.addMixIn(IncrementalRemoteKeyedStateHandle.class, IncrementalHandleMixin.class);
             SimpleModule flinkPathModule = new SimpleModule()
                     .addSerializer(Path.class, new JsonSerializer<Path>() {
                         @Override

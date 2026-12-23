@@ -36,6 +36,10 @@ import static org.apache.flink.util.Preconditions.checkArgument;
 import static org.apache.flink.util.Preconditions.checkNotNull;
 
 import org.apache.calcite.rel.core.AggregateCall;
+import org.apache.calcite.rex.RexCall;
+import org.apache.calcite.rex.RexInputRef;
+import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.sql.SqlKind;
 import org.apache.flink.FlinkVersion;
 import org.apache.flink.api.dag.Transformation;
 import org.apache.flink.configuration.ReadableConfig;
@@ -49,6 +53,7 @@ import org.apache.flink.streaming.api.transformations.OneInputTransformation;
 import org.apache.flink.table.api.config.ExecutionConfigOptions;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.functions.UserDefinedFunction;
+import org.apache.flink.table.planner.calcite.FlinkTypeFactory;
 import org.apache.flink.table.planner.codegen.CodeGeneratorContext;
 import org.apache.flink.table.planner.codegen.EqualiserCodeGenerator;
 import org.apache.flink.table.planner.codegen.agg.AggsHandlerCodeGenerator;
@@ -59,6 +64,7 @@ import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeConfig;
 import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeContext;
 import org.apache.flink.table.planner.plan.nodes.exec.ExecNodeMetadata;
 import org.apache.flink.table.planner.plan.nodes.exec.InputProperty;
+import org.apache.flink.table.planner.plan.nodes.exec.common.CommonExecCalc;
 import org.apache.flink.table.planner.plan.nodes.exec.util.DescriptionUtil;
 import org.apache.flink.table.planner.plan.utils.AggregateInfo;
 import org.apache.flink.table.planner.plan.utils.AggregateInfoList;
@@ -176,7 +182,7 @@ public class StreamExecGroupAggregate extends StreamExecAggregateBase {
     }
 
     private String getExtraDescription(String oldDescription, AggregateInfoList aggInfoList, LogicalType[] accTypes,
-        LogicalType[] aggValueTypes, Transformation<RowData> inputTransform, String name) {
+        LogicalType[] aggValueTypes, Transformation<RowData> inputTransform) {
         ObjectMapper objectMapper = JacksonMapperFactory.createObjectMapper();
         List<String> inputTypeList = getInputTypes(inputTransform);
 
@@ -184,7 +190,7 @@ public class StreamExecGroupAggregate extends StreamExecAggregateBase {
 
         // get aggInfoList info map
         Map<String, Object> aggInfoListMap = new LinkedHashMap<>();
-        List<Map<String, Object>> aggregateCalls = getAggregateCalls(aggInfoList);
+        List<Map<String, Object>> aggregateCalls = getAggregateCalls(aggInfoList, getInputEdges().get(0).getSource());
         aggInfoListMap.put("aggregateCalls", aggregateCalls);
         List<String> accTypesList = new ArrayList<>();
         for (LogicalType accType : accTypes) {
@@ -198,6 +204,7 @@ public class StreamExecGroupAggregate extends StreamExecAggregateBase {
         }
         aggInfoListMap.put("aggValueTypes", aggValueTypesList);
         aggInfoListMap.put("indexOfCountStar", aggInfoList.getIndexOfCountStar());
+        aggInfoListMap.put("countStarInserted", aggInfoList.countStarInserted());
 
         // distinctInfo List Map
         List<Map<String, Object>> distinctInfos = getDistinctInfos(aggInfoList);
@@ -210,9 +217,6 @@ public class StreamExecGroupAggregate extends StreamExecAggregateBase {
         jsonMap.put("aggInfoList", aggInfoListMap);
         jsonMap.put("generateUpdateBefore", generateUpdateBefore);
         jsonMap.put("distinctInfos", distinctInfos);
-        if (name.contains("$e")) {
-            jsonMap.put("groupingSets", "INVALID");
-        }
         String jsonString = "";
         try {
             jsonString = objectMapper.writeValueAsString(jsonMap);
@@ -222,7 +226,7 @@ public class StreamExecGroupAggregate extends StreamExecAggregateBase {
         return jsonString;
     }
 
-    private static List<Map<String, Object>> getAggregateCalls(AggregateInfoList aggInfoList) {
+    private static List<Map<String, Object>> getAggregateCalls(AggregateInfoList aggInfoList, ExecNode<?> input) {
         AggregateInfo[] aggInfos = aggInfoList.getActualAggregateInfos();
         List<Map<String, Object>> aggregateCalls = new ArrayList<>();
         // Iterate over the aggInfos array and print each element
@@ -232,12 +236,43 @@ public class StreamExecGroupAggregate extends StreamExecAggregateBase {
             aggregateCallMap.put("name", (aggCall != null ? aggCall.toString() : "null"));
             UserDefinedFunction function = aggInfo.function();
             aggregateCallMap.put("aggregationFunction", (function != null ? function.toString() : "null"));
-            aggregateCallMap.put("argIndexes", aggInfo.argIndexes());
+            int[] argIndexes = aggInfo.argIndexes();
+            aggregateCallMap.put("argIndexes", argIndexes);
             aggregateCallMap.put("consumeRetraction", Boolean.toString(aggInfo.consumeRetraction()));
             aggregateCallMap.put("filterArg", (aggCall != null ? aggCall.filterArg : "null"));
+            if (aggCall != null) {
+                SqlKind kind = aggCall.getAggregation().getKind();
+                if (kind == SqlKind.JSON_ARRAYAGG || kind == SqlKind.JSON_OBJECTAGG) {
+                    LogicalTypeRoot valueType = argIndexes.length == 0
+                            ? null : getJsonAggregateValueType(input, argIndexes[argIndexes.length - 1]);
+                    aggregateCallMap.put("jsonValueInputType", valueType == null ? null : valueType.name());
+                }
+            }
             aggregateCalls.add(aggregateCallMap);
         }
         return aggregateCalls;
+    }
+
+    private static LogicalTypeRoot getJsonAggregateValueType(ExecNode<?> input, int index) {
+        // Flink's WrapJsonAggFunctionArgumentsRule inserts JSON_STRING around the item/value.
+        // Trace the aggregate argument to that projection to find its type before serialization.
+        if (input instanceof StreamExecExchange) {
+            return getJsonAggregateValueType(input.getInputEdges().get(0).getSource(), index);
+        }
+        if (input instanceof CommonExecCalc) {
+            RexNode expression = ((CommonExecCalc) input).getProjectExpression(index);
+            if (expression instanceof RexInputRef) {
+                return getJsonAggregateValueType(
+                        input.getInputEdges().get(0).getSource(), ((RexInputRef) expression).getIndex());
+            }
+            if (expression instanceof RexCall) {
+                RexCall call = (RexCall) expression;
+                if ("JSON_STRING".equalsIgnoreCase(call.getOperator().getName()) && call.getOperands().size() == 1) {
+                    return FlinkTypeFactory.toLogicalType(call.getOperands().get(0).getType()).getTypeRoot();
+                }
+            }
+        }
+        return null;
     }
 
     private static List<Map<String, Object>> getDistinctInfos(AggregateInfoList aggInfoList) {
@@ -284,9 +319,8 @@ public class StreamExecGroupAggregate extends StreamExecAggregateBase {
 
     private static List<String> getInputTypes(Transformation<RowData> inputTransform) {
         List<String> inputTypeList = new ArrayList<>();
-        List<RowType.RowField> inputFields =
-            ((InternalTypeInfo) inputTransform.getOutputType()).toRowType().getFields();
-        for (RowType.RowField field : inputFields) {
+        RowType inputType = ((InternalTypeInfo<?>) inputTransform.getOutputType()).toRowType();
+        for (RowType.RowField field : inputType.getFields()) {
             LogicalType fieldType = field.getType();
             LogicalTypeRoot typeRoot = fieldType.getTypeRoot();
             String typeName = typeRoot.toString();
@@ -413,7 +447,7 @@ public class StreamExecGroupAggregate extends StreamExecAggregateBase {
         transform.setStateKeyType(selector.getProducedType());
         String oldDescription = transform.getDescription();
         transform.setDescription(getExtraDescription(oldDescription, aggInfoList, accTypes, aggValueTypes,
-            inputTransform, transform.getName()));
+            inputTransform));
 
         return transform;
     }
