@@ -36,8 +36,12 @@ public class ValidateWatermarkOPStrategy extends AbstractValidateOperatorStrateg
     private static final String DATETIME_PLUS_DAY_TIME = "datetime_plus_day_time";
     private static final String DATETIME_MINUS_DAY_TIME = "datetime_minus_day_time";
 
-    // Native reads only the rowtime column. Allow DATE and DOUBLE payloads locally.
+    // Native reads only the rowtime column. Allow additional payload types locally.
     private static final Set<String> EXTRA_SUPPORT_DATA_TYPE = new HashSet<>(Arrays.asList("DATE", "DOUBLE"));
+
+    private static boolean isBinaryType(String type) {
+        return type != null && type.matches("(?:VAR)?BINARY(?:\\([1-9][0-9]*\\))?");
+    }
 
     @Override
     public boolean validateDataTypes(List<List<String>> dataTypesList) {
@@ -59,7 +63,8 @@ public class ValidateWatermarkOPStrategy extends AbstractValidateOperatorStrateg
                         type = "DECIMAL128";
                     }
 
-                    if (!SUPPORT_DATA_TYPE.contains(type) && !EXTRA_SUPPORT_DATA_TYPE.contains(type)) {
+                    if (!SUPPORT_DATA_TYPE.contains(type) && !EXTRA_SUPPORT_DATA_TYPE.contains(type)
+                            && !isBinaryType(type)) {
                         LOG.info("Unsupported data type: '{}' (original: '{}')", type, originalType);
                         return false;
                     }
@@ -115,7 +120,9 @@ public class ValidateWatermarkOPStrategy extends AbstractValidateOperatorStrateg
 
         if (operatorInfoMap.containsKey("rowtimeFieldIndex")) {
             int rowtimeFieldIndex = (int) operatorInfoMap.get("rowtimeFieldIndex");
-            if (rowtimeFieldIndex >= inputSize) {
+            List<String> inputTypes = (List<String>) operatorInfoMap.get("inputTypes");
+            if (rowtimeFieldIndex < 0 || rowtimeFieldIndex >= inputSize
+                    || isBinaryType(stripNotNull(inputTypes.get(rowtimeFieldIndex)))) {
                 return false;
             }
         } else {
