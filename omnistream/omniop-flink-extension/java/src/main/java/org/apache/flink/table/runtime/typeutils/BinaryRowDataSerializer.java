@@ -46,6 +46,7 @@ import org.apache.flink.table.data.binary.BinarySegmentUtils;
 import org.apache.flink.util.CollectionUtil;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -61,21 +62,18 @@ public class BinaryRowDataSerializer extends AbstractRowDataSerializer<BinaryRow
 
     private final int numFields;
     private final int fixedLengthPartSize;
-    private List<String> inputTypes;
+    private final List<String> inputTypes;
 
     public BinaryRowDataSerializer(int numFields) {
-        this.numFields = numFields;
-        this.fixedLengthPartSize = BinaryRowData.calculateFixPartSizeInBytes(numFields);
-        this.inputTypes = Collections.nCopies(numFields, SC.EMPTY);
+        this(numFields, null);
     }
 
     public BinaryRowDataSerializer(int numFields, List<String> inputTypes) {
         this.numFields = numFields;
         this.fixedLengthPartSize = BinaryRowData.calculateFixPartSizeInBytes(numFields);
-        this.inputTypes = inputTypes;
-        if (CollectionUtil.isNullOrEmpty(this.inputTypes)) {
-            this.inputTypes = Collections.nCopies(numFields, SC.EMPTY);
-        }
+        this.inputTypes = CollectionUtil.isNullOrEmpty(inputTypes)
+                ? new ArrayList<>(Collections.nCopies(numFields, SC.EMPTY))
+                : inputTypes;
     }
 
     public List<String> getInputTypes() {
