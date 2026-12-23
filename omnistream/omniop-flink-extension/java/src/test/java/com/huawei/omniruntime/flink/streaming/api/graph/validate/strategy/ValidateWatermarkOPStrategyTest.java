@@ -29,6 +29,20 @@ class ValidateWatermarkOPStrategyTest {
     }
 
     @Test
+    void allowsBinaryTypesOnlyAsPayload() {
+        ValidateWatermarkOPStrategy strategy = new ValidateWatermarkOPStrategy();
+        for (String type : Arrays.asList(
+                "BINARY", "BINARY NOT NULL", "BINARY(16)", "BINARY(16) NOT NULL",
+                "VARBINARY", "VARBINARY NOT NULL", "VARBINARY(32) NOT NULL")) {
+            Map<String, Object> plan = plan(type);
+            assertTrue(strategy.executeValidateOperator(plan), type);
+            plan.put("rowtimeFieldIndex", 0);
+            assertFalse(strategy.executeValidateOperator(plan), type);
+        }
+        assertFalse(strategy.executeValidateOperator(plan("BINARY(0)")));
+    }
+
+    @Test
     void directReferenceRequiresExplicitDelay() {
         Map<String, Object> plan = plan("DOUBLE");
         plan.remove("intervalSecond");
