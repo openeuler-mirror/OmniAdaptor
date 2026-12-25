@@ -971,13 +971,14 @@ public class RexNodeUtil {
      * <p>产出两种形态：
      * <ul>
      *   <li>DATE / TIMESTAMP 操作数 → FUNCTION 节点，调用 {@code datetime_plus_year_month}
-     *       或 {@code datetime_plus_day_time}，参数为 (datetime, interval 字面量)。</li>
+     *       或 {@code datetime_plus_day_time}，参数为 (datetime, interval 标量)。</li>
      *   <li>TIME + year-month → 专用 identity kernel，以区分物理签名相同但日历语义不同的
      *       TIMESTAMP；TIME + day-time → 合成算术树并按天回绕。</li>
      * </ul>
      *
-     * <p>当前 interval 仅限字面量：OmniStream 尚未支持 interval 列的编解码，
-     * 以错误宽度序列化 interval 列会导致值损坏。
+     * <p>interval 支持字面量与 {@code INTERVAL * 整型} 动态表达式，并在下推前降级为
+     * native 标量（天时间为 BIGINT 毫秒、年月为 INT 月数）；interval 列、interval 输出
+     * 以及其它复合 interval 表达式仍回退 Flink。
      */
     private static Map<String, Object> handleDatetimePlus(RexCall rexCall, List<RexNode> operands,
             Map<String, Object> jsonMap) {
@@ -986,7 +987,7 @@ public class RexNodeUtil {
         SqlTypeName datetimeType = datetime.getType().getSqlTypeName();
         SqlTypeName returnType = rexCall.getType().getSqlTypeName();
         if (isOutsideDatetimePlusScope(interval, datetime, datetimeType, returnType)) {
-            LOG.info("Datetime plus expression is outside the native literal/precision/type scope: {}", rexCall);
+            LOG.info("Datetime plus expression is outside the native scalar/precision/type scope: {}", rexCall);
             return invalidExpression();
         }
 
@@ -994,7 +995,11 @@ public class RexNodeUtil {
         // 但输入只含 epoch 天和整毫秒，因此生成的值是无损的。
         // TIMESTAMP/TIME 输入的精度上限仍维持在 3。
         boolean yearMonth = isYearMonthInterval(interval.getType().getSqlTypeName());
-        Map<String, Object> intervalMap = buildIntervalLiteral((RexLiteral) interval, yearMonth);
+        Map<String, Object> intervalMap = buildIntervalScalarJson(interval);
+        if (intervalMap == null) {
+            LOG.info("Interval expression is outside the native scalar scope: {}", rexCall);
+            return invalidExpression();
+        }
         // TIME 与 TIMESTAMP 都映射为 BIGINT。年月间隔必须使用独立 identity kernel，
         // 天时间间隔则按 Flink 公式下推为回绕算术树。
         if (datetimeType == SqlTypeName.TIME) {
@@ -1004,7 +1009,7 @@ public class RexNodeUtil {
         }
 
         // DATE / TIMESTAMP：产出 FUNCTION 节点。native kernel 根据 function_name 选择年月
-        // 或天时间变体，interval 以带类型字面量的形式传入。
+        // 或天时间变体，interval 以标量（BIGINT/INT）表达式的形式传入。
         jsonMap.put("exprType", "FUNCTION");
         setDataType(rexCall, jsonMap, "returnType");
         jsonMap.put("function_name", yearMonth ? DATETIME_PLUS_YEAR_MONTH : DATETIME_PLUS_DAY_TIME);
@@ -1016,17 +1021,17 @@ public class RexNodeUtil {
     }
 
     /**
-     * 判断 datetime+interval 节点是否超出 native 首版支持范围（字面量/精度/类型）。
+     * 判断 datetime+interval 节点是否超出 native 支持范围（类型/精度）。
+     * interval 是否可降级为标量由 {@link #buildIntervalScalarJson} 进一步判定；
      * 每个条件对应一个真实的 native 限制：
-     *   - interval 必须是 RexLiteral（暂不支持 interval 列编解码）
+     *   - interval 必须是 interval 类型
      *   - TIMESTAMP_WITH_LOCAL_TIME_ZONE 在 native 无对应表示
      *   - datetime 必须是 DATE/TIME/TIMESTAMP（其它类型与 interval 相加无意义）
      *   - datetime 精度必须 <= 3（native int64-毫秒）
      */
     private static boolean isOutsideDatetimePlusScope(
             RexNode interval, RexNode datetime, SqlTypeName datetimeType, SqlTypeName returnType) {
-        return !(interval instanceof RexLiteral)
-                || !SqlTypeName.INTERVAL_TYPES.contains(interval.getType().getSqlTypeName())
+        return !SqlTypeName.INTERVAL_TYPES.contains(interval.getType().getSqlTypeName())
                 || datetimeType == SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE
                 || returnType == SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE
                 || (datetimeType != SqlTypeName.DATE
@@ -1036,24 +1041,123 @@ public class RexNodeUtil {
     }
 
     /**
-     * 为 native kernel 序列化 interval 字面量。标量宽度与 interval 类别对应：
-     * 年月间隔是总月数（可用 INT，且年月 native kernel 期望 INT）；
-     * 天时间间隔是总毫秒数（需 BIGINT，对应天时间 kernel）。
-     * {@code getValueAs} 返回的是已聚合好的总值（例如 "2 天 3 小时" → 毫秒数）。
+     * 将 interval 表达式降级为 native 标量 JSON：
+     * 年月间隔为总月数（INT），天时间间隔为总毫秒数（BIGINT）。
+     *
+     * <p>支持 interval 字面量（含正负号前缀）与 {@code INTERVAL * 整型} 动态表达式；
+     * interval 列、CASE、interval ± interval 等复合形态返回 null，由调用方回退 Flink。
      */
-    private static Map<String, Object> buildIntervalLiteral(RexLiteral interval, boolean yearMonth) {
-        Map<String, Object> literalMap = new LinkedHashMap<>();
-        literalMap.put("exprType", OperatorExprType.LITERAL.name());
-        literalMap.put("dataType", yearMonth ? RexTypeToIdMap.get("INT") : RexTypeToIdMap.get("BIGINT"));
-        literalMap.put("isNull", interval.isNull());
-        if (!interval.isNull()) {
-            literalMap.put(
-                    "value",
-                    yearMonth
-                            ? interval.getValueAs(Integer.class)
-                            : interval.getValueAs(Long.class));
+    private static Map<String, Object> buildIntervalScalarJson(RexNode interval) {
+        SqlTypeName type = interval.getType().getSqlTypeName();
+        if (!SqlTypeName.INTERVAL_TYPES.contains(type)) {
+            return null;
         }
-        return literalMap;
+        boolean yearMonth = isYearMonthInterval(type);
+        int targetTypeId = yearMonth ? RexTypeToIdMap.get("INT") : RexTypeToIdMap.get("BIGINT");
+
+        RexLiteral literal = getPureIntervalLiteral(interval);
+        if (literal != null) {
+            Map<String, Object> literalMap = new LinkedHashMap<>();
+            literalMap.put("exprType", OperatorExprType.LITERAL.name());
+            literalMap.put("dataType", targetTypeId);
+            literalMap.put("isNull", literal.isNull());
+            if (literal.isNull()) {
+                return literalMap;
+            }
+            Object rawValue = literal.getValue2();
+            if (!(rawValue instanceof BigDecimal)) {
+                LOG.info("Expected normalized BigDecimal for INTERVAL literal: {}", interval);
+                return null;
+            }
+            BigDecimal normalizedValue = (BigDecimal) rawValue;
+            if (interval instanceof RexCall && interval.getKind() == SqlKind.MINUS_PREFIX) {
+                normalizedValue = normalizedValue.negate();
+            }
+            try {
+                literalMap.put("value", yearMonth
+                        ? normalizedValue.intValueExact()
+                        : normalizedValue.longValueExact());
+                return literalMap;
+            } catch (ArithmeticException e) {
+                LOG.info("INTERVAL literal is outside the scalar native range: {}", interval, e);
+                return null;
+            }
+        }
+
+        if (interval instanceof RexCall) {
+            RexCall call = (RexCall) interval;
+            if (call.getKind() == SqlKind.TIMES && call.getOperands().size() == 2) {
+                RexNode left = call.getOperands().get(0);
+                RexNode right = call.getOperands().get(1);
+                RexNode intervalSide = null;
+                RexNode numericSide = null;
+                if (isIntervalType(left) && isIntegralNumericType(right)) {
+                    intervalSide = left;
+                    numericSide = right;
+                } else if (isIntervalType(right) && isIntegralNumericType(left)) {
+                    intervalSide = right;
+                    numericSide = left;
+                }
+                if (intervalSide != null) {
+                    Map<String, Object> intervalJson = buildIntervalScalarJson(intervalSide);
+                    if (intervalJson == null) {
+                        return null;
+                    }
+                    Map<String, Object> numericJson = buildJsonMap(numericSide);
+                    if (isInvalidExpressionJson(numericJson)) {
+                        return null;
+                    }
+                    numericJson = castScalarTo(numericJson, targetTypeId);
+                    return buildBinaryJson(targetTypeId, BinaryExprType.MULTIPLY,
+                            intervalJson, numericJson);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isIntegralNumericType(RexNode rexNode) {
+        SqlTypeName typeName = rexNode.getType().getSqlTypeName();
+        return typeName == SqlTypeName.TINYINT
+                || typeName == SqlTypeName.SMALLINT
+                || typeName == SqlTypeName.INTEGER
+                || typeName == SqlTypeName.BIGINT;
+    }
+
+    private static Integer scalarTypeId(Map<String, Object> exprMap) {
+        Object typeId = exprMap.get("returnType");
+        if (typeId == null) {
+            typeId = exprMap.get("dataType");
+        }
+        return typeId instanceof Number ? ((Number) typeId).intValue() : null;
+    }
+
+    private static boolean isInvalidExpressionJson(Map<String, Object> exprMap) {
+        return "INVALID".equals(exprMap.get("exprType"))
+                || "INVALID".equals(exprMap.get("operator"));
+    }
+
+    /** 将标量表达式 JSON 包装成目标 native 类型的 CAST（已是目标类型或 NULL 时直接返回）。 */
+    private static Map<String, Object> castScalarTo(Map<String, Object> exprMap, int targetTypeId) {
+        Integer actualTypeId = scalarTypeId(exprMap);
+        if (actualTypeId != null && actualTypeId.intValue() == targetTypeId) {
+            return exprMap;
+        }
+        if ("LITERAL".equals(exprMap.get("exprType"))
+                && Boolean.TRUE.equals(exprMap.get("isNull"))) {
+            Map<String, Object> nullLiteral = new LinkedHashMap<>();
+            nullLiteral.put("exprType", OperatorExprType.LITERAL.name());
+            nullLiteral.put("dataType", targetTypeId);
+            nullLiteral.put("isNull", true);
+            return nullLiteral;
+        }
+        Map<String, Object> castMap = new LinkedHashMap<>();
+        castMap.put("exprType", "FUNCTION");
+        castMap.put("returnType", targetTypeId);
+        castMap.put("function_name", "CAST");
+        castMap.put("expr", exprMap);
+        castMap.put("arguments", Collections.singletonList(exprMap));
+        return castMap;
     }
 
     /** 将 {@code TIME + 年月间隔} 下推为保留 interval NULL 传播的 identity kernel。 */

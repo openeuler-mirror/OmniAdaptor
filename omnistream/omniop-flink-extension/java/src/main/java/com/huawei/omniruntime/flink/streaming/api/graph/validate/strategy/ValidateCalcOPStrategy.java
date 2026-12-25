@@ -255,7 +255,9 @@ public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
         return validateCalcExpr(exprMap, inputSize);
     }
 
-    private static boolean validateTimestampDayTimeFunction(Map<String, Object> exprMap) {
+    @SuppressWarnings("unchecked")
+    private static boolean validateTimestampDayTimeFunction(
+            Map<String, Object> exprMap, int inputSize) {
         Object argumentsObject = exprMap.get("arguments");
         if (!(argumentsObject instanceof List)) {
             return false;
@@ -276,13 +278,13 @@ public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
         if (!(arguments.get(1) instanceof Map)) {
             return false;
         }
-        Map<?, ?> intervalLiteral = (Map<?, ?>) arguments.get(1);
-        // value is an int-range interval-millis literal deserialized from JSON via
-        // Jackson Map<String,Object>, which yields Integer not Long; accept any Number.
-        return "LITERAL".equals(intervalLiteral.get("exprType"))
-                && Boolean.FALSE.equals(intervalLiteral.get("isNull"))
-                && RexTypeToIdMap.get("BIGINT").equals(intervalLiteral.get("dataType"))
-                && intervalLiteral.get("value") instanceof Number;
+        Map<String, Object> intervalExpr = (Map<String, Object>) arguments.get(1);
+        if (!hasType(intervalExpr, longId)) {
+            return false;
+        }
+        // interval 字面量或动态标量表达式（CAST/BINARY 等）都按普通 BIGINT 表达式递归校验；
+        // validateCalcExpr 仍会拒绝 dataType/returnType 为 INTERVAL(13/14) 的节点。
+        return validateCalcExpr(intervalExpr, inputSize);
     }
 
     /**
@@ -467,7 +469,7 @@ public class ValidateCalcOPStrategy extends AbstractValidateOperatorStrategy {
                 String functionName = (String) functionNameObj;
                 if ((DATETIME_PLUS_DAY_TIME.equals(functionName)
                                 || DATETIME_MINUS_DAY_TIME.equals(functionName))
-                        && !validateTimestampDayTimeFunction(exprMap)) {
+                        && !validateTimestampDayTimeFunction(exprMap, inputSize)) {
                     LOG.info("Invalid {} internal function signature.", functionName);
                     return false;
                 }
