@@ -32,7 +32,7 @@ public class ValidateDropUpdateBeforeOPStrategy extends AbstractValidateOperator
     private static final Logger LOG = LoggerFactory.getLogger(ValidateDropUpdateBeforeOPStrategy.class);
 
     private static final Set<String> EXTRA_SUPPORT_DATA_TYPE =
-            new HashSet<>(Arrays.asList("DATE"));
+            new HashSet<>(Arrays.asList("DATE", "BINARY", "VARBINARY"));
 
     @Override
     public boolean validateDataTypes(List<List<String>> dataTypesList) {
@@ -41,6 +41,9 @@ public class ValidateDropUpdateBeforeOPStrategy extends AbstractValidateOperator
                 .allMatch(type -> {
                     String originalType = type;
                     type = stripNotNull(type);
+                    if (type.matches("^(VAR)?BINARY\\(\\d+\\)$")) {
+                        type = type.substring(0, type.indexOf('('));
+                    }
 
                     if (type.matches("^VARCHAR\\([^)]*\\)$")) {
                         LOG.info("converted to VARCHAR");

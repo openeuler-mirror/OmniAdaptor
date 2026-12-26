@@ -87,6 +87,10 @@ class ValidateDropUpdateBeforeOPStrategyTest {
                 "TIMESTAMP_WITHOUT_TIME_ZONE(3)",
                 "TIMESTAMP_WITH_LOCAL_TIME_ZONE(3)",
                 "DATE",
+                "BINARY",
+                "BINARY(4) NOT NULL",
+                "VARBINARY",
+                "VARBINARY(10)",
                 "BIGINT NOT NULL");
         Map<String, Object> jsonMap = validDescription();
         jsonMap.put("inputTypes", types);
@@ -101,8 +105,6 @@ class ValidateDropUpdateBeforeOPStrategyTest {
                 "DOUBLE",
                 "SMALLINT",
                 "ARRAY",
-                "BINARY",
-                "VARBINARY(10)",
                 "TIMESTAMP_WITHOUT_TIME_ZONE(6)")) {
             Map<String, Object> jsonMap = validDescription();
             jsonMap.put("inputTypes", Collections.singletonList(type));

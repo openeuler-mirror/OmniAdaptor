@@ -960,8 +960,14 @@ public final class OmniGraphOverride {
     // CSV source/sink 专用承载、Calc 白名单刻意排除的类型；只有作业里存在 filesystem+csv 文件 sink 时
     // 才允许它们从 onlySourceAndSink 闸门直通 native。
     private static final Set<String> CSV_ONLY_PASSTHROUGH_DATA_TYPE = Collections.singleton("FLOAT");
-    private static final Set<String> CSV_ONLY_SOURCE_DATA_TYPE =
-            new HashSet<>(Arrays.asList("FLOAT", "BINARY", "VARBINARY"));
+    static boolean supportsKafkaBinary(String description) {
+        if (description == null || !description.startsWith("{")) {
+            return false;
+        }
+        Map<String, Object> plan = toJsonMap(description);
+        return plan != null && "kafka".equals(plan.get("format"))
+                && SUPPORT_KAFKA_SCHEMA_TYPE.contains(plan.get("deserializationSchema"));
+    }
 
     /**
      * 端点能力表（SOURCE/SINK_SUPPORT_DATA_TYPE）只登记不带精度的类型名，而 inputTypeList 里
@@ -1049,18 +1055,22 @@ public final class OmniGraphOverride {
         }
         int firstOwnTypeIndex = inputTypeList.size() - countTypesOf(typeSerializerOut);
         boolean supportedByThisSource = true;
+        Boolean kafkaBinary = null;
         for (int typeIndex = 0; typeIndex < inputTypeList.size(); typeIndex++) {
             String originalType = inputTypeList.get(typeIndex);
             boolean ownType = typeIndex >= firstOwnTypeIndex;
             String type = normalizeEndpointType(originalType);
             supportedByThisSource = SOURCE_SUPPORT_DATA_TYPE.contains(type);
-            // CSV-only 类型只有 filesystem+csv source 有 native 读取路径；这里的判定必须只看
-            // **本节点自己的**类型，否则多 source 作业里后处理的 csv source 会把先前 kafka
-            // source 置下的 false 翻回 true。
-            if (supportedByThisSource && ownType && CSV_ONLY_SOURCE_DATA_TYPE.contains(type)
-                    && !isCsvFileSource(node)) {
-                LOG.info("source {} admits {} only through filesystem+csv, falls back", operatorName, type);
-                supportedByThisSource = false;
+            // Check only this source's columns. Kafka JSON supports binary but not FLOAT.
+            boolean binary = "BINARY".equals(type) || "VARBINARY".equals(type);
+            if (supportedByThisSource && ownType && (binary || "FLOAT".equals(type)) && !isCsvFileSource(node)) {
+                if (binary && kafkaBinary == null) {
+                    kafkaBinary = supportsKafkaBinary(node.getOperatorDescription());
+                }
+                supportedByThisSource = binary && Boolean.TRUE.equals(kafkaBinary);
+                if (!supportedByThisSource) {
+                    LOG.info("Source {} falls back to Flink: unsupported format for {}", operatorName, type);
+                }
             } else if (ownType && !supportedByThisSource) {
                 LOG.info("Source {} falls back to stock Flink: output column {} has unsupported type '{}'",
                         operatorName, typeIndex - firstOwnTypeIndex, originalType);
