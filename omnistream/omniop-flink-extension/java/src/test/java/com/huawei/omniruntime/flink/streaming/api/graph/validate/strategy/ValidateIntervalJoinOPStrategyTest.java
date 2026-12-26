@@ -250,6 +250,7 @@ class ValidateIntervalJoinOPStrategyTest {
             {"STRING", 15},
             {"CHAR", 15},
             {"BOOLEAN", 1},
+            {"BOOLEAN", 4},
             {"DATE", 1},
             {"TIME_WITHOUT_TIME_ZONE(3)", 2},
             {"TIMESTAMP_WITHOUT_TIME_ZONE(3)", 2},
@@ -600,5 +601,120 @@ class ValidateIntervalJoinOPStrategyTest {
         List<String> outputs = (List<String>) m.get("outputTypes");
         outputs.add(null);
         assertFalse(STRATEGY.executeValidateOperator(m));
+    }
+
+    // ---------------------------------------------------------------------
+    // BOOLEAN non-equi condition semantics (native i1 codegen contract).
+    // ---------------------------------------------------------------------
+
+    @Test
+    @DisplayName("boolean logical and comparison conditions are accepted")
+    void acceptsBooleanLogicalConditions() {
+        Map<String, Object> orFields = baseDescription();
+        setJoinFunctionCondition(orFields, logical("OR", field(4, 2), field(4, 5)));
+        assertTrue(STRATEGY.executeValidateOperator(orFields));
+
+        Map<String, Object> andMixed = baseDescription();
+        setJoinFunctionCondition(
+                andMixed,
+                logical("AND", field(4, 2), comparison("LESS_THAN", 1, 2, 5)));
+        assertTrue(STRATEGY.executeValidateOperator(andMixed));
+
+        Map<String, Object> nestedNot = baseDescription();
+        setJoinFunctionCondition(
+                nestedNot, logical("OR", logicalNot(field(4, 2)), field(4, 5)));
+        assertTrue(STRATEGY.executeValidateOperator(nestedNot));
+
+        Map<String, Object> boolLiteral = baseDescription();
+        setJoinFunctionCondition(boolLiteral, logical("OR", field(4, 2), literal(4, true)));
+        assertTrue(STRATEGY.executeValidateOperator(boolLiteral));
+
+        Map<String, Object> boolComparison = baseDescription();
+        setJoinFunctionCondition(boolComparison, comparison("LESS_THAN", 4, 2, 5));
+        assertTrue(STRATEGY.executeValidateOperator(boolComparison));
+    }
+
+    @Test
+    @DisplayName("non-boolean logical operands and mixed boolean comparisons fall back")
+    void rejectsNonBooleanLogicalOperands() {
+        Map<String, Object> andInts = baseDescription();
+        setJoinFunctionCondition(andInts, logical("AND", field(1, 2), field(1, 5)));
+        assertFalse(STRATEGY.executeValidateOperator(andInts));
+
+        Map<String, Object> orMixed = baseDescription();
+        setJoinFunctionCondition(
+                orMixed,
+                logical("OR", comparison("LESS_THAN", 1, 2, 5), field(1, 5)));
+        assertFalse(STRATEGY.executeValidateOperator(orMixed));
+
+        Map<String, Object> notInt = baseDescription();
+        setJoinFunctionCondition(
+                notInt, logical("OR", logicalNot(field(1, 2)), field(4, 5)));
+        assertFalse(STRATEGY.executeValidateOperator(notInt));
+
+        Map<String, Object> mixedComparison = baseDescription();
+        setJoinFunctionCondition(
+                mixedComparison, comparison("LESS_THAN", 4, field(4, 2), field(1, 5)));
+        assertFalse(STRATEGY.executeValidateOperator(mixedComparison));
+    }
+
+    @Test
+    @DisplayName("boolean casts, IN/BETWEEN and unsupported boolean functions fall back")
+    void rejectsUnsupportedBooleanExpressions() {
+        Map<String, Object> boolToInt = baseDescription();
+        setJoinFunctionCondition(
+                boolToInt,
+                comparison("LESS_THAN", 1, function("CAST", 1, field(4, 2)), field(1, 5)));
+        assertFalse(STRATEGY.executeValidateOperator(boolToInt));
+
+        Map<String, Object> intToBool = baseDescription();
+        setJoinFunctionCondition(
+                intToBool,
+                comparison("EQUAL", 4, function("CAST", 4, field(1, 2)), field(4, 5)));
+        assertFalse(STRATEGY.executeValidateOperator(intToBool));
+
+        Map<String, Object> identityBoolCast = baseDescription();
+        setJoinFunctionCondition(
+                identityBoolCast,
+                comparison("EQUAL", 4, function("CAST", 4, field(4, 2)), field(4, 5)));
+        assertTrue(STRATEGY.executeValidateOperator(identityBoolCast));
+
+        Map<String, Object> boolToString = baseDescription();
+        setJoinFunctionCondition(
+                boolToString,
+                comparison(
+                        "EQUAL",
+                        15,
+                        function("flink_boolean_to_string", 15, field(4, 2)),
+                        literal(15, "true")));
+        assertFalse(STRATEGY.executeValidateOperator(boolToString));
+
+        Map<String, Object> boolIn = baseDescription();
+        setJoinFunctionCondition(
+                boolIn,
+                logical(
+                        "AND",
+                        inCondition(field(4, 2), literal(4, true), literal(4, false)),
+                        comparison("LESS_THAN", 1, 2, 5)));
+        assertFalse(STRATEGY.executeValidateOperator(boolIn));
+
+        Map<String, Object> boolBetween = baseDescription();
+        setJoinFunctionCondition(
+                boolBetween,
+                logical(
+                        "AND",
+                        betweenCondition(field(4, 2), literal(4, false), literal(4, true)),
+                        comparison("LESS_THAN", 1, 2, 5)));
+        assertFalse(STRATEGY.executeValidateOperator(boolBetween));
+
+        Map<String, Object> boolArithmetic = baseDescription();
+        setJoinFunctionCondition(
+                boolArithmetic,
+                comparison(
+                        "LESS_THAN",
+                        1,
+                        binary("ADD", 1, field(4, 2), literal(1, 1)),
+                        field(1, 5)));
+        assertFalse(STRATEGY.executeValidateOperator(boolArithmetic));
     }
 }

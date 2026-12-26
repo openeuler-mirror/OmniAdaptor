@@ -25,6 +25,18 @@ public class ValidateIntervalJoinOPStrategy extends AbstractValidateOperatorStra
     private static final Logger LOG = LoggerFactory.getLogger(ValidateIntervalJoinOPStrategy.class);
     private static final Set<String> SUPPORT_JOIN_TYPE =
             new HashSet<>(Arrays.asList("InnerJoin", "LeftOuterJoin", "RightOuterJoin", "FullOuterJoin"));
+    private static final Set<String> COMPARISON_OPERATORS = new HashSet<>(Arrays.asList(
+            "EQUAL",
+            "NOT_EQUAL",
+            "LESS_THAN",
+            "LESS_THAN_OR_EQUAL",
+            "GREATER_THAN",
+            "GREATER_THAN_OR_EQUAL"));
+    // Native row codegen functions that accept BOOLEAN arguments. Any other function with a
+    // BOOLEAN argument has no matching native codegen signature, so it must fall back instead of
+    // failing inside RowTimeIntervalJoinFunction::open().
+    private static final Set<String> SUPPORTED_BOOLEAN_ARG_FUNCTIONS = new HashSet<>(Arrays.asList(
+            "is_true", "is_false", "is_not_true", "is_not_false"));
 
     // RowTimeIntervalJoin is a single operator that handles every join type (Inner/Left/Right/Full)
     // through a runtime flag; inner and outer share the exact same output/copy path. Therefore the
@@ -185,9 +197,11 @@ public class ValidateIntervalJoinOPStrategy extends AbstractValidateOperatorStra
      * expression whose return type is BOOLEAN; the expression shape and operands are then validated
      * by the shared Calc validator so the native JIT never receives an unvalidated condition.
      *
-     * <p>Note: the Calc validator does not restrict function names. Removing the interval-join
-     * specific function allowlist is intentional; an unregistered function will fail hard in
-     * {@code RowTimeIntervalJoinFunction::open()} instead of falling back to Flink.
+     * <p>Note: the Calc validator does not restrict non-boolean function names. An unregistered
+     * function will fail hard in {@code RowTimeIntervalJoinFunction::open()} instead of falling
+     * back to Flink. BOOLEAN expressions are validated more strictly below because the native
+     * filter codegen assumes typed i1 operands for AND/OR/NOT and boolean comparisons, and has no
+     * boolean CAST or boolean IN/BETWEEN kernel.
      */
     private static boolean nonEquiConditionCheck(Map<String, Object> condition, int inputSize) {
         if (condition == null || !"BINARY".equals(condition.get("exprType"))) {
@@ -199,7 +213,178 @@ public class ValidateIntervalJoinOPStrategy extends AbstractValidateOperatorStra
             LOG.warn("IntervalJoin non-equi condition return type must be BOOLEAN.");
             return false;
         }
-        return ValidateCalcOPStrategy.validateCalcExpr(condition, inputSize);
+        if (!ValidateCalcOPStrategy.validateCalcExpr(condition, inputSize)) {
+            return false;
+        }
+        return validateBooleanSemantics(condition);
+    }
+
+    /**
+     * Validates BOOLEAN expression shapes so the native JIT only receives descriptors whose types
+     * are consistent with its i1 codegen:
+     *
+     * <ul>
+     *   <li>AND/OR/NOT operands must be BOOLEAN (Flink {@code requireBoolean} equivalent).</li>
+     *   <li>Comparisons involving BOOLEAN must have BOOLEAN on both sides.</li>
+     *   <li>Boolean CASTs are limited to the identity CAST(BOOLEAN AS BOOLEAN); native has no
+     *       BOOLEAN&lt;-&gt;numeric/string CAST kernel.</li>
+     *   <li>Boolean IN/BETWEEN and functions taking BOOLEAN arguments outside the native boolean
+     *       function set fall back to Flink.</li>
+     * </ul>
+     */
+    @SuppressWarnings("unchecked")
+    private static boolean validateBooleanSemantics(Object node) {
+        if (node instanceof List) {
+            for (Object child : (List<?>) node) {
+                if (!validateBooleanSemantics(child)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (!(node instanceof Map)) {
+            return true;
+        }
+        Map<String, Object> expr = (Map<String, Object>) node;
+        if (!validateBooleanNodeRules(expr)) {
+            return false;
+        }
+        for (Object child : expr.values()) {
+            if (child instanceof Map || child instanceof List) {
+                if (!validateBooleanSemantics(child)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean validateBooleanNodeRules(Map<String, Object> expr) {
+        Object exprTypeObj = expr.get("exprType");
+        if (!(exprTypeObj instanceof String)) {
+            return true;
+        }
+        switch ((String) exprTypeObj) {
+            case "BINARY": {
+                Object operatorObj = expr.get("operator");
+                String operator = operatorObj instanceof String ? (String) operatorObj : null;
+                Object left = expr.get("left");
+                Object right = expr.get("right");
+                if ("AND".equals(operator) || "OR".equals(operator)) {
+                    if (!isBooleanExpression(left) || !isBooleanExpression(right)) {
+                        LOG.warn("IntervalJoin {} operands must be BOOLEAN.", operator);
+                        return false;
+                    }
+                } else if (operator != null && COMPARISON_OPERATORS.contains(operator)) {
+                    boolean leftBoolean = isBooleanExpression(left);
+                    boolean rightBoolean = isBooleanExpression(right);
+                    if (leftBoolean != rightBoolean) {
+                        LOG.warn("IntervalJoin boolean comparison must have BOOLEAN operands on both sides.");
+                        return false;
+                    }
+                } else if (isBooleanExpression(left) || isBooleanExpression(right)) {
+                    LOG.warn("IntervalJoin binary operator {} does not support BOOLEAN operands.", operator);
+                    return false;
+                }
+                return true;
+            }
+            case "UNARY": {
+                Object operatorObj = expr.get("operator");
+                String operator = operatorObj instanceof String ? (String) operatorObj : null;
+                Object operand = expr.get("expr");
+                if ("NOT".equals(operator)) {
+                    if (!isBooleanExpression(operand)) {
+                        LOG.warn("IntervalJoin NOT operand must be BOOLEAN.");
+                        return false;
+                    }
+                } else if (isBooleanExpression(operand) || isBooleanType(expr.get("returnType"))) {
+                    LOG.warn("IntervalJoin unary operator {} does not support BOOLEAN.", operator);
+                    return false;
+                }
+                return true;
+            }
+            case "LITERAL": {
+                if (isBooleanType(expr.get("dataType"))
+                        && !Boolean.TRUE.equals(expr.get("isNull"))
+                        && !(expr.get("value") instanceof Boolean)) {
+                    LOG.warn("IntervalJoin BOOLEAN literal value must be a JSON boolean.");
+                    return false;
+                }
+                return true;
+            }
+            case "FUNCTION": {
+                Object nameObj = expr.get("function_name");
+                String functionName = nameObj instanceof String ? (String) nameObj : null;
+                Object argsObj = expr.get("arguments");
+                List<?> args = argsObj instanceof List ? (List<?>) argsObj : Collections.emptyList();
+                if ("CAST".equals(functionName) && args.size() == 1) {
+                    boolean argBoolean = isBooleanExpression(args.get(0));
+                    boolean returnBoolean = isBooleanType(expr.get("returnType"));
+                    if ((argBoolean || returnBoolean) && !(argBoolean && returnBoolean)) {
+                        LOG.warn("IntervalJoin BOOLEAN CAST is only supported as an identity cast.");
+                        return false;
+                    }
+                    return true;
+                }
+                for (Object arg : args) {
+                    if (isBooleanExpression(arg)
+                            && (functionName == null
+                                    || !SUPPORTED_BOOLEAN_ARG_FUNCTIONS.contains(functionName))) {
+                        LOG.warn("IntervalJoin function {} does not support BOOLEAN arguments natively.",
+                                functionName);
+                        return false;
+                    }
+                }
+                return true;
+            }
+            case "IN": {
+                Object argsObj = expr.get("arguments");
+                if (argsObj instanceof List && !((List<?>) argsObj).isEmpty()
+                        && isBooleanExpression(((List<?>) argsObj).get(0))) {
+                    LOG.warn("IntervalJoin IN over BOOLEAN is not supported natively.");
+                    return false;
+                }
+                return true;
+            }
+            case "BETWEEN": {
+                if (isBooleanExpression(expr.get("value"))) {
+                    LOG.warn("IntervalJoin BETWEEN over BOOLEAN is not supported natively.");
+                    return false;
+                }
+                return true;
+            }
+            case "MULTIPLE_AND_OR": {
+                Object conditionsObj = expr.get("conditions");
+                if (conditionsObj instanceof List) {
+                    for (Object condition : (List<?>) conditionsObj) {
+                        if (!isBooleanExpression(condition)) {
+                            LOG.warn("IntervalJoin MULTIPLE_AND_OR conditions must be BOOLEAN.");
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+            default:
+                return true;
+        }
+    }
+
+    private static boolean isBooleanExpression(Object node) {
+        if (!(node instanceof Map)) {
+            return false;
+        }
+        return isBooleanType(expressionTypeId((Map<?, ?>) node));
+    }
+
+    private static Object expressionTypeId(Map<?, ?> expr) {
+        Object dataType = expr.get("dataType");
+        return dataType != null ? dataType : expr.get("returnType");
+    }
+
+    private static boolean isBooleanType(Object typeId) {
+        return RexTypeToIdMap.get("BOOLEAN").equals(typeId);
     }
 
     /**
