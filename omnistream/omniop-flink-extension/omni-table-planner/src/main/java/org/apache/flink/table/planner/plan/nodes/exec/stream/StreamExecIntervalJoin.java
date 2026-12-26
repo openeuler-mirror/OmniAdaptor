@@ -299,7 +299,10 @@ public class StreamExecIntervalJoin extends ExecNodeBase<RowData>
             } finally {
                 RexNodeUtil.accessIndexMap = savedAccessIndexMap;
             }
-            normalizeBooleanNonEquiOperands(nonEquiConditionMap);
+            // BOOLEAN fields/literals keep dataType=BOOLEAN so the native filter codegen sees the
+            // same typed boolean operands as Flink's ExprCodeGenerator (i1 for AND/OR/NOT and
+            // comparisons). Rewriting them to INT would leave logical expressions with an i1
+            // return type but i32 operands, which produces invalid LLVM IR.
             if (containsInvalidExpression(nonEquiConditionMap)) {
                 // Keep the INVALID marker: ValidateIntervalJoinOPStrategy rejects it, so the whole
                 // vertex falls back to stock Flink instead of sending an unparsable expression to
@@ -401,45 +404,6 @@ public class StreamExecIntervalJoin extends ExecNodeBase<RowData>
             }
         }
         return false;
-    }
-
-    /**
-     * The native non-equi filter has no BOOLEAN comparison kernel (the codegen dispatches binary
-     * operators on int/long/float/double/string/decimal only). BOOLEAN is orderable and fully
-     * comparable in Flink, so normalize boolean operands to INT (false=0, true=1) here. The
-     * operator side then exposes boolean columns as a stable int32 slot to the generated filter,
-     * which keeps the comparison semantics (false &lt; true) identical to Flink.
-     */
-    private static void normalizeBooleanNonEquiOperands(Map<String, Object> condition) {
-        Integer booleanTypeId = RexNodeUtil.RexTypeToIdMap.get("BOOLEAN");
-        Integer intTypeId = RexNodeUtil.RexTypeToIdMap.get("INT");
-        if (booleanTypeId != null && intTypeId != null) {
-            rewriteBooleanOperandsToInt(condition, booleanTypeId, intTypeId);
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void rewriteBooleanOperandsToInt(
-            Object node, int booleanTypeId, int intTypeId) {
-        if (node instanceof Map) {
-            Map<String, Object> map = (Map<String, Object>) node;
-            Object exprType = map.get("exprType");
-            if (("FIELD_REFERENCE".equals(exprType) || "LITERAL".equals(exprType))
-                    && Integer.valueOf(booleanTypeId).equals(map.get("dataType"))) {
-                map.put("dataType", intTypeId);
-                Object value = map.get("value");
-                if (value instanceof Boolean) {
-                    map.put("value", (Boolean) value ? 1 : 0);
-                }
-            }
-            for (Object child : map.values()) {
-                rewriteBooleanOperandsToInt(child, booleanTypeId, intTypeId);
-            }
-        } else if (node instanceof List) {
-            for (Object child : (List<Object>) node) {
-                rewriteBooleanOperandsToInt(child, booleanTypeId, intTypeId);
-            }
-        }
     }
 
     private Transformation<RowData> createNegativeWindowSizeJoin(
