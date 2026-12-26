@@ -87,6 +87,8 @@ class ValidateDropUpdateBeforeOPStrategyTest {
                 "TIMESTAMP_WITHOUT_TIME_ZONE(3)",
                 "TIMESTAMP_WITH_LOCAL_TIME_ZONE(3)",
                 "DATE",
+                "DOUBLE",
+                "DOUBLE NOT NULL",
                 "BINARY",
                 "BINARY(4) NOT NULL",
                 "VARBINARY",
@@ -102,7 +104,6 @@ class ValidateDropUpdateBeforeOPStrategyTest {
     @DisplayName("unsupported types are rejected so the vertex falls back to Flink")
     void testUnsupportedTypes() {
         for (String type : Arrays.asList(
-                "DOUBLE",
                 "SMALLINT",
                 "ARRAY",
                 "TIMESTAMP_WITHOUT_TIME_ZONE(6)")) {

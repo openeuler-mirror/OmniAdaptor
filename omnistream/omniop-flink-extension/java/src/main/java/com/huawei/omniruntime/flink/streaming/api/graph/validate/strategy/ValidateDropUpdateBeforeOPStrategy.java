@@ -32,7 +32,7 @@ public class ValidateDropUpdateBeforeOPStrategy extends AbstractValidateOperator
     private static final Logger LOG = LoggerFactory.getLogger(ValidateDropUpdateBeforeOPStrategy.class);
 
     private static final Set<String> EXTRA_SUPPORT_DATA_TYPE =
-            new HashSet<>(Arrays.asList("DATE", "BINARY", "VARBINARY"));
+            new HashSet<>(Arrays.asList("DATE", "BINARY", "VARBINARY", "DOUBLE"));
 
     @Override
     public boolean validateDataTypes(List<List<String>> dataTypesList) {
